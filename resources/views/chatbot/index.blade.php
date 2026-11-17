@@ -141,6 +141,11 @@
             <span>/</span>
             <span class="text-primary fw-bold">Trợ lý AI</span>
         </x-slot:breadcrumbs>
+        <x-slot:actions>
+            <button type="button" class="btn btn-sm btn-outline-primary shadow-sm" onclick="checkAiHealth()" id="btn-check-ai-health">
+                <i class="bi bi-activity me-1"></i> Kiểm tra kết nối AI Backend
+            </button>
+        </x-slot:actions>
     </x-page-header>
 
     <div class="row g-3" style="min-height: 600px;">
@@ -526,6 +531,7 @@
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder('utf-8');
                 let buffer = '';
+                let hasError = false;
 
                 while (true) {
                     const {
@@ -556,6 +562,38 @@
                                     scrollToBottom();
                                 } else if (data.type === 'done') {
                                     capturedSources = data.sources || [];
+                                } else if (data.type === 'error') {
+                                    hasError = true;
+                                    const debug = data.debug || {};
+                                    const parsedJson = debug.parsed_response ? JSON.stringify(debug.parsed_response, null, 2) : (debug.raw_response || 'Không có');
+                                    const payloadJson = JSON.stringify(debug.payload_sent || {}, null, 2);
+
+                                    aiContentEl.innerHTML = `
+                                        <div class="alert alert-danger shadow-sm border border-danger p-3 mb-0">
+                                            <div class="d-flex align-items-center mb-2">
+                                                <i class="bi bi-exclamation-octagon-fill text-danger fs-4 me-2"></i>
+                                                <strong class="text-danger fs-6">${DOMPurify.sanitize(data.content || 'Lỗi phản hồi từ máy chủ AI')}</strong>
+                                            </div>
+                                            <div class="mt-2 pt-2 border-top border-danger-subtle">
+                                                <div class="fw-bold text-dark small mb-1"><i class="bi bi-bug me-1"></i> Chi tiết chẩn đoán lỗi (Debug):</div>
+                                                <ul class="list-unstyled small mb-2 text-secondary">
+                                                    <li>• <b>Endpoint AI:</b> <code>${debug.target_url || 'N/A'}</code></li>
+                                                    <li>• <b>Mã HTTP:</b> <span class="badge ${debug.http_code === 200 ? 'bg-success' : 'bg-danger'}">${debug.http_code || 'N/A'}</span> (Độ trễ: ${debug.latency_ms || 0} ms)</li>
+                                                    <li>• <b>cURL Error:</b> <code>${debug.curl_error || 'None'}</code></li>
+                                                    <li>• <b>Bearer Token:</b> <code>${debug.token_preview || 'Chưa cấu hình'}</code></li>
+                                                </ul>
+                                                <details class="mt-1">
+                                                    <summary class="small text-muted fw-medium" style="cursor: pointer;">Xem phản hồi gốc từ AI Server (Raw Response)</summary>
+                                                    <pre class="bg-dark text-light p-2 rounded mt-1 small" style="max-height: 180px; overflow-y: auto; font-size: 11px;"><code>${DOMPurify.sanitize(parsedJson)}</code></pre>
+                                                </details>
+                                                <details class="mt-1">
+                                                    <summary class="small text-muted fw-medium" style="cursor: pointer;">Xem Payload gửi đi</summary>
+                                                    <pre class="bg-dark text-light p-2 rounded mt-1 small" style="max-height: 120px; overflow-y: auto; font-size: 11px;"><code>${DOMPurify.sanitize(payloadJson)}</code></pre>
+                                                </details>
+                                            </div>
+                                        </div>
+                                    `;
+                                    scrollToBottom();
                                 }
                             } catch (errParse) {
                                 // Nếu stream gửi dạng text thô
@@ -568,48 +606,58 @@
                     }
                 }
 
-                // Hoàn tất stream: Format Citations & Render đẹp
-                aiContentEl.innerHTML = formatAnswerWithCitations(accumulatedText, capturedSources);
+                if (!hasError && !accumulatedText) {
+                    aiContentEl.innerHTML = `
+                        <div class="alert alert-warning border border-warning shadow-sm p-3 mb-0">
+                            <i class="bi bi-exclamation-triangle-fill text-warning me-1"></i>
+                            <strong>Máy chủ AI không trả về dữ liệu nào (Empty Response).</strong>
+                            <div class="small mt-1 text-muted">Vui lòng kiểm tra lại dịch vụ RAG Backend hoặc bấm nút "Kiểm tra kết nối AI" phía trên.</div>
+                        </div>
+                    `;
+                } else if (!hasError) {
+                    // Hoàn tất stream: Format Citations & Render đẹp
+                    aiContentEl.innerHTML = formatAnswerWithCitations(accumulatedText, capturedSources);
 
-                // Thêm footer danh sách nguồn tài liệu tham khảo nếu có
-                if (capturedSources && capturedSources.length > 0) {
-                    let sourcesFooter = `<div class="mt-3 pt-2 border-top small text-muted">
-                <div class="fw-bold mb-1 text-dark"><i class="bi bi-journal-bookmark text-primary"></i> Tài liệu trích dẫn (${capturedSources.length}):</div>
-                <div class="d-flex flex-wrap gap-1">`;
+                    // Thêm footer danh sách nguồn tài liệu tham khảo nếu có
+                    if (capturedSources && capturedSources.length > 0) {
+                        let sourcesFooter = `<div class="mt-3 pt-2 border-top small text-muted">
+                    <div class="fw-bold mb-1 text-dark"><i class="bi bi-journal-bookmark text-primary"></i> Tài liệu trích dẫn (${capturedSources.length}):</div>
+                    <div class="d-flex flex-wrap gap-1">`;
 
-                    capturedSources.forEach((src, idx) => {
-                        const srcNum = idx + 1;
-                        const preview = (src.content || '').substring(0, 120).replace(/"/g, '&quot;') + '...';
-                        sourcesFooter += `<span class="badge bg-light text-dark border citation-badge" 
-                                        data-bs-toggle="tooltip" 
-                                        data-bs-placement="top" 
-                                        data-bs-html="true"
-                                        title="${preview}">
-                                    [Nguồn ${srcNum}] ${src.document_id ? src.document_id : 'Tài liệu KT'}
-                                </span>`;
-                    });
-                    sourcesFooter += `</div></div>`;
-                    aiContentEl.innerHTML += DOMPurify.sanitize(sourcesFooter);
-                }
+                        capturedSources.forEach((src, idx) => {
+                            const srcNum = idx + 1;
+                            const preview = (src.content || '').substring(0, 120).replace(/"/g, '&quot;') + '...';
+                            sourcesFooter += `<span class="badge bg-light text-dark border citation-badge" 
+                                            data-bs-toggle="tooltip" 
+                                            data-bs-placement="top" 
+                                            data-bs-html="true"
+                                            title="${preview}">
+                                        [Nguồn ${srcNum}] ${src.document_id ? src.document_id : 'Tài liệu KT'}
+                                    </span>`;
+                        });
+                        sourcesFooter += `</div></div>`;
+                        aiContentEl.innerHTML += DOMPurify.sanitize(sourcesFooter);
+                    }
 
-                initTooltips();
-                scrollToBottom();
+                    initTooltips();
+                    scrollToBottom();
 
-                // 3.3. Lưu câu trả lời của AI vào DB Laravel qua AJAX
-                if (currentTopicId && accumulatedText) {
-                    fetch('{{ url('/chatbot/message') }}', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRF-TOKEN': csrfToken,
-                            'Accept': 'application/json'
-                        },
-                        body: JSON.stringify({
-                            conversation_id: currentTopicId,
-                            role: 'assistant',
-                            content: accumulatedText
-                        })
-                    }).catch(e => console.warn('Lỗi lưu tin nhắn AI vào database:', e));
+                    // 3.3. Lưu câu trả lời của AI vào DB Laravel qua AJAX
+                    if (currentTopicId && accumulatedText) {
+                        fetch('{{ url('/chatbot/message') }}', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'X-CSRF-TOKEN': csrfToken,
+                                'Accept': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                conversation_id: currentTopicId,
+                                role: 'assistant',
+                                content: accumulatedText
+                            })
+                        }).catch(e => console.warn('Lỗi lưu tin nhắn AI vào database:', e));
+                    }
                 }
 
             } catch (err) {
@@ -799,6 +847,94 @@
             document.getElementById('form-delete-topic').action = window.location.origin + '/chatbot/topics/delete/' + id;
             document.getElementById('delete-topic-name').textContent = title;
             openModal('modal-delete-topic');
+        }
+
+        // 7. Kiểm tra trạng thái máy chủ AI Backend (Health Check & Debug)
+        async function checkAiHealth() {
+            const btn = document.getElementById('btn-check-ai-health');
+            const originalHtml = btn ? btn.innerHTML : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Đang kiểm tra...';
+            }
+
+            try {
+                const res = await fetch('{{ route('chatbot.health') }}');
+                const data = await res.json();
+
+                let modalBody = `
+                    <div class="mb-3">
+                        <div class="d-flex align-items-center mb-3">
+                            <span class="badge ${data.success ? 'bg-success' : 'bg-danger'} fs-6 me-2">
+                                ${data.success ? '<i class="bi bi-check-circle-fill me-1"></i> HEALTHY (200)' : '<i class="bi bi-x-circle-fill me-1"></i> LỖI KẾT NỐI (' + (data.http_code || 'Error') + ')'}
+                            </span>
+                            <span class="text-muted small">Thời gian phản hồi: <b>${data.latency_ms || 0} ms</b></span>
+                        </div>
+                        <ul class="list-group list-group-flush small mb-3 border rounded">
+                            <li class="list-group-item d-flex justify-content-between">
+                                <span class="fw-medium">Health URL:</span>
+                                <code class="text-primary">${data.target_health_url}</code>
+                            </li>
+                            <li class="list-group-item d-flex justify-content-between">
+                                <span class="fw-medium">Chat Stream URL:</span>
+                                <code class="text-primary">${data.stream_url}</code>
+                            </li>
+                            <li class="list-group-item d-flex justify-content-between">
+                                <span class="fw-medium">Mã phản hồi HTTP:</span>
+                                <span class="fw-bold ${data.http_code === 200 ? 'text-success' : 'text-danger'}">${data.http_code || 'Không phản hồi'}</span>
+                            </li>
+                            <li class="list-group-item d-flex justify-content-between">
+                                <span class="fw-medium">cURL Error:</span>
+                                <span class="${data.curl_error ? 'text-danger' : 'text-success'}">${data.curl_error || 'None (Kết nối OK)'}</span>
+                            </li>
+                            <li class="list-group-item d-flex justify-content-between">
+                                <span class="fw-medium">Token xác thực:</span>
+                                <span>${data.token_configured ? '<span class="text-success"><i class="bi bi-check-circle-fill"></i> Đã cấu hình</span>' : '<span class="text-danger"><i class="bi bi-x-circle-fill"></i> Chưa cấu hình</span>'}</span>
+                            </li>
+                        </ul>
+                        <div>
+                            <label class="fw-bold small text-muted mb-1"><i class="bi bi-code-square me-1"></i> Chi tiết tình trạng các dịch vụ (MySQL, Redis, Qdrant, vLLM...):</label>
+                            <pre class="bg-dark text-light p-2 rounded small" style="max-height: 200px; overflow-y: auto; font-size: 11px;"><code>${DOMPurify.sanitize(JSON.stringify(data.backend_details, null, 2))}</code></pre>
+                        </div>
+                    </div>
+                `;
+
+                let healthModal = document.getElementById('modal-ai-health');
+                if (!healthModal) {
+                    const div = document.createElement('div');
+                    div.id = 'modal-ai-health';
+                    div.className = 'custom-modal';
+                    div.innerHTML = `
+                        <div class="modal-backdrop-custom" onclick="closeModal('modal-ai-health')"></div>
+                        <div class="modal-dialog-custom modal-dialog-centered" style="max-width: 580px;">
+                            <div class="modal-content-custom shadow">
+                                <div class="modal-header">
+                                    <h5 class="modal-title"><i class="bi bi-activity text-primary"></i> Trạng Thái Kết Nối Máy Chủ AI RAG</h5>
+                                    <button type="button" class="modal-close-btn" onclick="closeModal('modal-ai-health')">&times;</button>
+                                </div>
+                                <div class="modal-body" id="modal-ai-health-body">
+                                    ${modalBody}
+                                </div>
+                                <div class="modal-footer">
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-ai-health')">Đóng</button>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                    document.body.appendChild(div);
+                } else {
+                    document.getElementById('modal-ai-health-body').innerHTML = modalBody;
+                }
+                openModal('modal-ai-health');
+
+            } catch (err) {
+                showToast('Lỗi khi kiểm tra kết nối AI: ' + err.message, 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = originalHtml;
+                }
+            }
         }
     </script>
 @endpush

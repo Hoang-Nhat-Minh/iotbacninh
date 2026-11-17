@@ -150,6 +150,7 @@ Route::middleware('auth')->group(function () {
     // Chatbot AI (UC 24, 49)
     Route::prefix('chatbot')->group(function () {
         Route::get('/', [UserChatbotController::class, 'index'])->name('chatbot.index');
+        Route::get('/health', [UserChatbotController::class, 'healthCheck'])->name('chatbot.health');
         Route::post('/topics/store', [UserChatbotController::class, 'storeTopic']);
         Route::post('/topics/update/{id}', [UserChatbotController::class, 'updateTopic']);
         Route::post('/topics/delete/{id}', [UserChatbotController::class, 'destroyTopic']);
