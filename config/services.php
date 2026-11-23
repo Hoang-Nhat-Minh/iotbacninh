@@ -36,4 +36,15 @@ return [
         'default_token' => env('RAG_API_DEFAULT_TOKEN', ''),
     ],
 
+    'ocr' => [
+        'base_url' => env('OCR_SERVICE_BASE_URL', 'http://127.0.0.1:9060'),
+        'token' => env('OCR_SERVICE_TOKEN', ''),
+        'timeout' => (int) env('OCR_SERVICE_TIMEOUT', 60),
+        'connect_timeout' => (int) env('OCR_SERVICE_CONNECT_TIMEOUT', 5),
+        'queue_connection' => env('OCR_QUEUE_CONNECTION', 'database'),
+        'queue_name' => env('OCR_QUEUE_NAME', 'ocr'),
+        'allow_online_models' => filter_var(env('OCR_ALLOW_ONLINE_MODELS', false), FILTER_VALIDATE_BOOLEAN),
+        'low_conf_threshold' => (float) env('OCR_LOW_CONF_THRESHOLD', 0.8),
+    ],
+
 ];
