@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Pipeline và kiến trúc xử lý OCR hiện tại</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</head>
+<body>
+<div style="width: 1440px; height: 960px; box-sizing: border-box; padding: 40px 48px; background: #F4F3F8; font-family: 'Be Vietnam Pro', sans-serif; color: #17171C; display: flex; flex-direction: column; gap: 26px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.12em; color: #4B4B57">CẢNH 00 · KIẾN TRÚC HIỆN TẠI</div>
+<h1 style="margin: 0; font-size: 33px; line-height: 43px; font-weight: 700">Không cần QR hay dấu góc · gắn trực tiếp bbox_norm lên ảnh quét</h1>
+<p style="margin: 0; font-size: 16px; line-height: 25px; color: #4B4B57; max-width: 1040px">Hỗ trợ 6 mẫu chuẩn (B1–B4, DS5–DS6), mẫu tuỳ biến nhập trực tiếp từ .docx bằng XML thuần (không cần LibreOffice) và chế độ OCR tự do (freeform). Tọa độ đối soát bám thẳng vào ảnh thật và cache SHA-256 giúp tiết kiệm 0 credit khi lặp lại.</p>
+</div>
+
+<div style="display: flex; gap: 24px; flex-grow: 1; min-height: 0">
+
+<div style="flex-grow: 1; display: flex; flex-direction: column; gap: 20px; min-width: 0">
+
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; justify-content: space-between; align-items: center">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #4B4B57">CHUẨN BỊ MẪU &amp; MÔ HÌNH (LINH HOẠT)</div>
+<div style="font-size: 13px; color: #4B4B57">Admin cấu hình trên UI</div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+<div style="background: #F4F3F8; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4F46E5">A</div>
+<div style="font-size: 16px; font-weight: 600">6 mẫu + Tự tạo / .docx</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Đồng bộ B1–DS6 hoặc nhập .docx XML thuần, chế độ freeform</div>
+</div>
+<div style="background: #F4F3F8; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4F46E5">B</div>
+<div style="font-size: 16px; font-weight: 600">Gửi inline schema</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Laravel gửi thẳng <span style="font-family: monospace">template_schema</span> sang Python, không cần sửa code</div>
+</div>
+<div style="background: #F4F3F8; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4F46E5">C</div>
+<div style="font-size: 16px; font-weight: 600">3 Provider tinh gọn</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Local OpenAI (PaddleOCR-VL), OpenAI-compatible (Gemini), LlamaParse</div>
+</div>
+</div>
+</div>
+
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; flex-grow: 1">
+<div style="display: flex; justify-content: space-between; align-items: center">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #4B4B57">CHẠY CHO MỖI PHIẾU</div>
+<div style="font-size: 13px; color: #4B4B57">Queue database (--queue=ocr) → Đối soát</div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+<div style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">01</div>
+<div style="font-size: 16px; font-weight: 600">Upload &amp; Queue</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">PNG/JPG/WEBP/PDF · disk riêng tư <span style="font-family: monospace">ocr</span></div>
+</div>
+<div style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">02</div>
+<div style="font-size: 16px; font-weight: 600">Tách PDF &amp; Nén ảnh</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">PyMuPDF 200 DPI · JPEG q=86 chống OOM worker</div>
+</div>
+<div style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">03</div>
+<div style="font-size: 16px; font-weight: 600">Tra Cache SHA-256</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57"><span style="font-family: monospace">ocr-cache/</span> + LlamaCloud history (0 credit)</div>
+</div>
+<div style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">04</div>
+<div style="font-size: 16px; font-weight: 600">OCR &amp; bbox_norm</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Trả chữ + toạ độ chuẩn hoá [0..1] theo ảnh scan</div>
+</div>
+<div style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">05</div>
+<div style="font-size: 16px; font-weight: 600">Tiến độ realtime</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Python <span style="font-family: monospace">/v1/progress</span> → Laravel từng trang</div>
+</div>
+<div style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">06</div>
+<div style="font-size: 16px; font-weight: 600">Lưu idempotent</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Chuẩn hoá NFC + kiểm tra định dạng số/tiền/SĐT</div>
+</div>
+<div style="border: 2px solid #4F46E5; background: #EEF2FF; border-radius: 10px; padding: 13px 15px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 13px; font-weight: 600; color: #3730A3">07</div>
+<div style="font-size: 16px; font-weight: 600; color: #3730A3">Đối soát &amp; Quét vùng</div>
+<div style="font-size: 14px; line-height: 20px; color: #312E81">Konva + Quill, kéo khung OCR vùng này, so sánh model</div>
+</div>
+<div style="border: 1px dashed #B9B8C9; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; background: #FBFBFD">
+<div style="font-size: 13px; font-weight: 600; color: #4B4B57">08 · Phase 4</div>
+<div style="font-size: 16px; font-weight: 600">Xuất dữ liệu</div>
+<div style="font-size: 14px; line-height: 20px; color: #4B4B57">Word · Excel · Markdown · JSON · Kho tri thức RAG</div>
+</div>
+</div>
+<div style="margin-top: auto; background: #EEF2FF; border: 1px solid #C7D2FE; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 14px; font-weight: 600; color: #3730A3">Bảo mật &amp; An toàn vận hành</div>
+<div style="font-size: 14px; line-height: 21px; color: #312E81">Không yêu cầu QR/dấu góc · Chặn SSRF 2 lớp &amp; Zip-bomb .docx · Che vùng PII trên ảnh kiểu fail-closed (503) · Cô lập DB test iotbacninh_testing</div>
+</div>
+</div>
+
+</div>
+
+<div style="width: 400px; flex-shrink: 0; display: flex; flex-direction: column; gap: 16px">
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 19px; font-weight: 700">Toạ độ bám ảnh thật (bbox_norm)</div>
+<div style="font-size: 14px; line-height: 22px; color: #4B4B57">Khung đối soát gắn trực tiếp theo <span style="font-family: monospace">bbox_norm</span> trên ảnh đã căn của bản quét, không phụ thuộc layout LibreOffice.</div>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 19px; font-weight: 700">Quét vùng &amp; so sánh nhiều mô hình</div>
+<div style="font-size: 14px; line-height: 22px; color: #4B4B57">Khoanh trực tiếp vùng chữ trên Konva để bấm <b>OCR vùng này</b>. Trường đã sửa tay không bị ghi đè mà hiện gợi ý đối chiếu.</div>
+</div>
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 19px; font-weight: 700">Cache LlamaCloud 0 credit</div>
+<div style="font-size: 14px; line-height: 22px; color: #4B4B57">Tra cứu SHA-256 trên đĩa và lịch sử LlamaCloud (<span style="font-family: monospace">external_file_id</span>) trước khi parse mới, tránh tốn credit lặp lại.</div>
+</div>
+<div style="background: #17171C; color: #FFFFFF; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 8px; margin-top: auto">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #C9C8D6">PHẠM VI ÁP DỤNG</div>
+<div style="font-size: 19px; font-weight: 700">B1–B4 · DS5–DS6 · Tuỳ biến · Freeform</div>
+<div style="font-size: 14px; line-height: 22px; color: #E2E1EA">Hỗ trợ câu chữ ngắn/dài, số, tiền, SĐT, ô ☐ nhiều lựa chọn, bảng biểu và bảng ký nhận 15 dòng liên kết mã phiếu.</div>
+</div>
+</div>
+
+</div>
+</div>
+</body>
+</html>

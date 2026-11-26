@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Màn hình đối soát chính</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=Noto+Serif:ital,wght@0,400;0,700;1,400&amp;family=Patrick+Hand&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</head>
+<body>
+<div style="width: 1440px; height: 960px; box-sizing: border-box; padding: 40px 48px; background: #F4F3F8; font-family: 'Be Vietnam Pro', sans-serif; color: #17171C; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 32px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.12em; color: #4B4B57">CẢNH 03 · ĐỐI SOÁT CHÍNH (/labeler/ocr/forms/{form})</div>
+<h1 style="margin: 0; font-size: 32px; line-height: 42px; font-weight: 700">Trái là ảnh quét (Konva), phải là phiếu cấu trúc (Quill), kéo thanh giữa để chia lại</h1>
+<p style="margin: 0; font-size: 16px; line-height: 25px; color: #4B4B57; max-width: 960px">Hỗ trợ chuyển đổi Ảnh đã căn / Ảnh gốc, Quét vùng để OCR lại trực tiếp 1 vùng khoanh tay, so sánh gợi ý giữa nhiều mô hình và đánh dấu màu 2 chiều theo bbox_norm.</p>
+</div>
+<div style="display: flex; gap: 14px; font-size: 13px; color: #4B4B57; flex-shrink: 0">
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 14px; height: 14px; border: 2px solid #4F46E5; border-radius: 3px"></span>Đang chọn</span>
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 14px; height: 14px; background: #FCE3B0; border-radius: 3px"></span>Không chắc</span>
+<span style="display: flex; align-items: center; gap: 6px"><span style="width: 14px; height: 14px; border: 2px solid #1F7A4D; border-radius: 3px"></span>Đã duyệt</span>
+</div>
+</div>
+
+<div style="flex-grow: 1; min-height: 0; background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; overflow: hidden; display: flex; flex-direction: column">
+
+<div style="height: 56px; flex-shrink: 0; border-bottom: 1px solid #E6E5EE; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; gap: 16px">
+<div style="display: flex; align-items: center; gap: 12px">
+<div style="width: 28px; height: 28px; border-radius: 7px; background: #4F46E5"></div>
+<div style="font-size: 16px; font-weight: 700">Đối soát phiếu OCR</div>
+<div style="font-size: 14px; color: #4B4B57">Phiếu / <b style="color: #17171C">B1-0127</b> · Thôn Cạng, Phúc Hòa</div>
+</div>
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="background: #EEF2FF; color: #3730A3; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 12px">Sẵn sàng</span>
+<select style="height: 34px; border: 1px solid #DEDDE6; border-radius: 8px; padding: 0 8px; font: inherit; font-size: 13px"><option>[Online] LlamaParse</option><option>[Local] PaddleOCR-VL</option></select>
+<button style="height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid #C7D2FE; background: #EEF2FF; font: inherit; font-size: 13px; color: #3730A3; font-weight: 600">OCR lại trang</button>
+<button style="height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid #DEDDE6; background: #FFFFFF; font: inherit; font-size: 13px; color: #17171C">Gán trang</button>
+<button style="height: 34px; padding: 0 14px; border-radius: 8px; border: none; background: #1F7A4D; font: inherit; font-size: 13px; font-weight: 600; color: #FFFFFF">Duyệt cả trang</button>
+</div>
+</div>
+
+<div style="flex-grow: 1; min-height: 0; display: flex">
+
+<div style="width: 650px; flex-shrink: 0; display: flex; flex-direction: column; background: #E9E8EF">
+<div style="height: 48px; flex-shrink: 0; background: #FFFFFF; border-bottom: 1px solid #E6E5EE; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; gap: 8px">
+<div style="display: flex; align-items: center; gap: 4px">
+<button style="width: 32px; height: 32px; border: none; background: transparent; font: inherit; font-size: 17px">−</button>
+<span style="font-size: 13px; width: 44px; text-align: center">125%</span>
+<button style="width: 32px; height: 32px; border: none; background: transparent; font: inherit; font-size: 17px">+</button>
+<button style="height: 30px; padding: 0 8px; border: 1px solid #DEDDE6; border-radius: 6px; background: #FFFFFF; font: inherit; font-size: 12px">Vừa khung</button>
+<button style="height: 30px; padding: 0 10px; border: 1px solid #C7D2FE; border-radius: 6px; background: #EEF2FF; color: #3730A3; font: inherit; font-size: 12px; font-weight: 600">Quét vùng</button>
+</div>
+<div style="display: flex; align-items: center; gap: 8px; font-size: 12px">
+<label style="display: flex; align-items: center; gap: 4px"><input type="checkbox" checked> Khung OCR</label>
+<select style="height: 28px; border: 1px solid #DEDDE6; border-radius: 6px; font: inherit; font-size: 12px"><option>Ảnh đã căn</option><option>Ảnh gốc</option></select>
+<select style="height: 28px; border: 1px solid #DEDDE6; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600"><option>Trang 2 / 7</option></select>
+</div>
+</div>
+<div style="flex-grow: 1; min-height: 0; padding: 20px; overflow: hidden; display: flex; justify-content: center">
+<div style="width: 590px; background: #FBF9F3; box-shadow: 0 1px 4px rgba(20,20,30,0.18); padding: 24px 32px; box-sizing: border-box; font-family: 'Noto Serif', serif; font-size: 13px; line-height: 20px; color: #1A1A1A; display: flex; flex-direction: column; gap: 5px">
+<div><b>Câu 8.</b> Ông/bà nhận biết quả bị sâu đục cuống bằng dấu hiệu nào? (có thể chọn nhiều)</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; padding-left: 16px">
+<div><span style="font-family: 'Patrick Hand', cursive; color: #1D3A8A; font-size: 16px">☒</span> Có phân sâu màu nâu ở cuống</div>
+<div>☐ Có lỗ nhỏ ở cuống quả</div>
+<div><span style="font-family: 'Patrick Hand', cursive; color: #1D3A8A; font-size: 16px">☒</span> Quả rụng khi còn non</div>
+<div>☐ Bóc quả thấy sâu non</div>
+</div>
+<div><i>Giải thích:</i> <span style="font-family: 'Patrick Hand', cursive; font-size: 17px; color: #1D3A8A; outline: 2px solid #1F7A4D; outline-offset: 1px; border-radius: 2px">bóc cuống thấy đùn phân nâu, quả non rụng đầy gốc</span></div>
+<div style="margin-top: 4px"><b>Câu 9.</b> Dấu hiệu đầu tiên của bệnh sương mai mà ông/bà thường nhìn thấy trên chùm hoa, quả là gì?</div>
+<div style="font-family: 'Patrick Hand', cursive; font-size: 17px; line-height: 24px; color: #1D3A8A; outline: 2px solid #4F46E5; outline-offset: 2px; background: rgba(79,70,229,0.10); border-radius: 2px; transform: rotate(-0.6deg)">Chùm hoa bị <span style="background: rgba(245,170,40,0.45)">thâm</span> đen từ đầu ngọn, sáng sớm thấy lớp mốc <span style="background: rgba(245,170,40,0.45)">trắng</span> như <span style="background: rgba(245,170,40,0.45)">bụi</span>, hoa khô rụng dần</div>
+<div style="margin-top: 4px"><b>Câu 10.</b> Khi kể cho hàng xóm hoặc cán bộ, ông/bà thường tả cây bị sương mai bằng những câu, những từ nào? (ghi nguyên văn)</div>
+<div style="font-family: 'Patrick Hand', cursive; font-size: 17px; line-height: 24px; color: #1D3A8A; outline: 2px dashed #B45309; outline-offset: 2px; border-radius: 2px">"Cây bị cháy hoa", hoa thối nhũn, nhìn như bị <span style="background: rgba(245,170,40,0.45)">giội</span> nước sôi</div>
+<div style="margin-top: 4px"><b>Câu 11.</b> Khi thấy quả bị sâu đục cuống, ông/bà thường nói, mô tả như thế nào? (ghi nguyên văn)</div>
+<div style="font-family: 'Patrick Hand', cursive; font-size: 17px; line-height: 24px; color: #1D3A8A; outline: 1px solid #9C9BAE; outline-offset: 2px; border-radius: 2px">Quả bị sâu ăn cuống, rụng lộp độp mỗi sáng</div>
+</div>
+</div>
+</div>
+
+<div style="width: 14px; flex-shrink: 0; background: #FFFFFF; border-left: 1px solid #E6E5EE; border-right: 1px solid #E6E5EE; display: flex; align-items: center; justify-content: center">
+<div style="width: 5px; height: 48px; border-radius: 3px; background: #B9B8C9"></div>
+</div>
+
+<div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="height: 48px; flex-shrink: 0; border-bottom: 1px solid #E6E5EE; display: flex; align-items: center; justify-content: space-between; padding: 0 14px">
+<div style="display: flex; gap: 6px; align-items: center">
+<div style="display: inline-flex; background: #F1F0F5; padding: 2px; border-radius: 8px; font-size: 12px">
+<span style="background: #FFFFFF; padding: 4px 10px; border-radius: 6px; font-weight: 600">Trang 2</span>
+<span style="padding: 4px 10px; color: #4B4B57">Cả phiếu</span>
+</div>
+<button style="height: 30px; padding: 0 10px; border-radius: 15px; border: none; background: #17171C; color: #FFFFFF; font: inherit; font-size: 12px">Tất cả (9)</button>
+<button style="height: 30px; padding: 0 10px; border-radius: 15px; border: 1px solid #F2C9A6; background: #FFF6E5; color: #7A3E00; font: inherit; font-size: 12px">Cần xem (5)</button>
+<button style="height: 30px; padding: 0 10px; border-radius: 15px; border: 1px solid #DEDDE6; background: #FFFFFF; font: inherit; font-size: 12px">Đã duyệt (2)</button>
+</div>
+<div style="font-size: 12px; color: #4B4B57"><span style="font-family: monospace">Alt+↓/↑</span> · <span style="font-family: monospace">Ctrl+Enter</span></div>
+</div>
+
+<div style="flex-grow: 1; min-height: 0; overflow: hidden; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: #FBFBFD">
+
+<div style="border: 1px solid #E6E5EE; border-radius: 10px; padding: 10px 14px; background: #FFFFFF; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 14px; font-weight: 600">Câu 8 · Giải thích</span><span style="background: #E3F4EA; color: #1F5F3D; padding: 2px 8px; border-radius: 10px; font-size: 12px">Đã duyệt · Minh</span></div>
+<div style="font-size: 14px; line-height: 22px">bóc cuống thấy đùn phân nâu, quả non rụng đầy gốc</div>
+</div>
+
+<div style="border: 2px solid #4F46E5; border-radius: 10px; padding: 11px 13px; background: #FFFFFF; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 4px 14px rgba(79,70,229,0.14)">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 14px; font-weight: 600; color: #3730A3">Câu 9</span><span style="display: flex; gap: 6px; align-items: center"><span style="background: #EEF2FF; color: #3730A3; padding: 2px 8px; border-radius: 10px; font-size: 11px">LlamaParse</span><span style="background: #FFF6E5; color: #7A3E00; padding: 2px 8px; border-radius: 10px; font-size: 11px">Tin cậy 71%</span></span></div>
+<div style="border: 1px solid #C7D2FE; border-radius: 8px; padding: 9px 12px; font-size: 15px; line-height: 24px; background: #FFFFFF">Chùm hoa bị <span style="background: #FCE3B0; border-bottom: 2px solid #B45309">thăm</span> đen từ đầu ngọn, sáng sớm thấy lớp mốc <span style="background: #FCE3B0; border-bottom: 2px solid #B45309">trăng</span> như <span style="background: #FCE3B0; border-bottom: 2px solid #B45309">bui</span>, hoa khô rụng dần</div>
+<div style="background: #F4F3F8; border-radius: 6px; padding: 6px 10px; display: flex; justify-content: space-between; align-items: center; font-size: 12px">
+<span><b>So sánh Gemini 3.8:</b> …lớp mốc trắng như bụi…</span>
+<button style="height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid #4F46E5; background: #FFFFFF; color: #4F46E5; font: inherit; font-size: 11px; font-weight: 600">Dùng bản này</button>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #4B4B57">
+<span>Trang 2 · <span style="font-family: monospace">c09.tra_loi</span></span>
+<div style="display: flex; gap: 6px"><button style="height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid #C7D2FE; background: #FFFFFF; color: #4F46E5; font: inherit; font-size: 12px">OCR lại</button><button style="height: 28px; padding: 0 10px; border-radius: 6px; border: none; background: #1F7A4D; color: #FFFFFF; font: inherit; font-size: 12px">Duyệt</button></div>
+</div>
+</div>
+
+<div style="border: 1px solid #F2C9A6; border-radius: 10px; padding: 10px 14px; background: #FFFFFF; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 14px; font-weight: 600">Câu 10 · Ghi nguyên văn</span><span style="font-size: 12px; color: #4B4B57">Tin cậy 64%</span></div>
+<div style="font-size: 14px; line-height: 22px">"Cây bị cháy hoa", hoa thối nhũn, nhìn như bị <span style="background: #FCE3B0; border-bottom: 2px solid #B45309">gội</span> nước sôi</div>
+</div>
+
+<div style="border: 1px solid #E6E5EE; border-radius: 10px; padding: 10px 14px; background: #FFFFFF; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 14px; font-weight: 600">Câu 13 · Ô tick</span><span style="font-size: 12px; color: #4B4B57">Mực: 41% · 2% · 1%</span></div>
+<div style="display: flex; gap: 8px">
+<label style="display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; border: 2px solid #4F46E5; background: #EEF2FF; font-size: 13px"><input type="radio" name="c13" checked> Đã từng</label>
+<label style="display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid #DEDDE6; font-size: 13px"><input type="radio" name="c13"> Chưa bao giờ</label>
+</div>
+</div>
+
+</div>
+</div>
+
+</div>
+</div>
+</div>
+</body>
+</html>

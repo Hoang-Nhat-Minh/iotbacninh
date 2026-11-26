@@ -8,81 +8,62 @@ use Illuminate\Database\Seeder;
 class OcrModelSeeder extends Seeder
 {
     /**
-     * Khởi tạo sẵn các mô hình OCR mặc định (mock bật sẵn, các provider khác ở trạng thái tắt).
+     * Khởi tạo sẵn 3 mô hình OCR tinh gọn:
+     * - PaddleOCR-VL (Local OpenAI Schema) bật sẵn cho luồng nội bộ/offline
+     * - Gemini 3.8 Flash (Online)
+     * - LlamaParse (Online)
+     * Đồng thời dọn bỏ các provider cũ không còn dùng nếu chưa cấu hình API key.
      */
     public function run(): void
     {
+        LabelOcrModel::query()
+            ->whereIn('provider', ['mock', 'local_python', 'google_vision', 'azure_di'])
+            ->delete();
+        LabelOcrModel::query()
+            ->whereIn('name', ['OpenAI / Gemini Compatible (Online)', 'Local VLM (OpenAI Compatible)'])
+            ->whereNull('secret')
+            ->delete();
+
         $models = [
             [
-                'name' => 'Mock OCR Tiếng Việt (Local)',
+                'name' => 'PaddleOCR-VL (Local OpenAI Schema)',
                 'kind' => 'local',
-                'provider' => 'mock',
+                'provider' => 'local_openai',
                 'config' => [
-                    'simulate_low_conf' => true,
-                    'mode' => 'demo',
+                    'endpoint' => 'http://127.0.0.1:8000/v1',
+                    'model' => 'PaddleOCR-VL',
+                    'temperature' => 0.0,
+                    'system_prompt' => 'Chỉ chép lại đúng chữ viết tay tiếng Việt trong ảnh, giữ nguyên chính tả và từ địa phương, không sửa, không giải thích, ô trống trả chuỗi rỗng.',
                 ],
                 'enabled' => true,
                 'rate_limit_per_min' => null,
             ],
             [
-                'name' => 'VietOCR Local Python',
-                'kind' => 'local',
-                'provider' => 'local_python',
-                'config' => [
-                    'class_path' => 'app.ocr.providers.vietocr:VietOCRProvider',
-                    'device' => 'cpu',
-                ],
-                'enabled' => false,
-                'rate_limit_per_min' => null,
-            ],
-            [
-                'name' => 'Local VLM (OpenAI Compatible)',
-                'kind' => 'local',
-                'provider' => 'local_openai',
-                'config' => [
-                    'endpoint' => 'http://127.0.0.1:8000/v1',
-                    'model' => 'Qwen/Qwen2.5-VL-7B-Instruct',
-                    'temperature' => 0.0,
-                    'system_prompt' => 'Chỉ chép lại đúng chữ viết tay tiếng Việt trong ảnh, giữ nguyên chính tả và từ địa phương, không sửa, không giải thích, ô trống trả chuỗi rỗng.',
-                ],
-                'enabled' => false,
-                'rate_limit_per_min' => null,
-            ],
-            [
-                'name' => 'OpenAI / Gemini Compatible (Online)',
+                'name' => 'Gemini 3.8 Flash (Online)',
                 'kind' => 'online',
                 'provider' => 'openai_compatible',
                 'config' => [
-                    'endpoint' => 'https://api.openai.com/v1',
-                    'model' => 'gpt-4o-mini',
+                    'endpoint' => 'https://generativelanguage.googleapis.com/v1beta/openai',
+                    'model' => 'gemini-3.8-flash',
                     'temperature' => 0.0,
                     'system_prompt' => 'Chỉ chép lại đúng chữ viết tay tiếng Việt trong ảnh, giữ nguyên chính tả và từ địa phương, không sửa, không giải thích, ô trống trả chuỗi rỗng.',
                 ],
                 'enabled' => false,
-                'rate_limit_per_min' => 60,
+                'rate_limit_per_min' => 30,
             ],
             [
-                'name' => 'Google Cloud Vision (Online)',
+                'name' => 'LlamaParse (Online)',
                 'kind' => 'online',
-                'provider' => 'google_vision',
+                'provider' => 'llamaparse',
                 'config' => [
-                    'feature' => 'DOCUMENT_TEXT_DETECTION',
-                    'language_hints' => ['vi'],
+                    'endpoint' => 'https://api.cloud.llamaindex.ai',
+                    'tier' => 'agentic',
+                    'language' => 'vi',
+                    'result_type' => 'markdown',
+                    'system_prompt' => 'Chỉ chép lại đúng chữ viết tay tiếng Việt trong ảnh, giữ nguyên chính tả và từ địa phương, không sửa, không giải thích, ô trống trả chuỗi rỗng.',
                 ],
                 'enabled' => false,
-                'rate_limit_per_min' => 60,
-            ],
-            [
-                'name' => 'Azure Document Intelligence (Online)',
-                'kind' => 'online',
-                'provider' => 'azure_di',
-                'config' => [
-                    'endpoint' => '',
-                    'model_id' => 'prebuilt-read',
-                    'locale' => 'vi-VN',
-                ],
-                'enabled' => false,
-                'rate_limit_per_min' => 60,
+                'rate_limit_per_min' => 30,
             ],
         ];
 

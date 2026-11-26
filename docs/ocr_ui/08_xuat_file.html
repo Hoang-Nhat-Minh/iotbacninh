@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Xuất nhiều định dạng (Xem trước PII-safe · API Phase 4)</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</head>
+<body>
+<div style="width: 1440px; height: 960px; box-sizing: border-box; padding: 40px 48px; background: #F4F3F8; font-family: 'Be Vietnam Pro', sans-serif; color: #17171C; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; align-items: center; gap: 10px">
+<span style="font-size: 13px; font-weight: 600; letter-spacing: 0.12em; color: #4B4B57">CẢNH 08 · XUẤT FILE (/labeler/ocr/export)</span>
+<span style="background: #EEF2FF; color: #3730A3; border: 1px solid #C7D2FE; font-size: 11px; font-weight: 700; padding: 2px 10px; border-radius: 10px">ĐÃ CÓ TRANG XEM TRƯỚC CHE PII · API XUẤT THUỘC PHASE 4</span>
+</div>
+<h1 style="margin: 0; font-size: 32px; line-height: 42px; font-weight: 700">Một nơi xuất đa định dạng &amp; nạp vào Kho tri thức RAG</h1>
+<p style="margin: 0; font-size: 16px; line-height: 25px; color: #4B4B57; max-width: 1020px">Trang `/labeler/ocr/export` hiện đã thống kê số phiếu đủ điều kiện, hiển thị danh sách Kho tri thức active và che trường PII trên bản xem trước với người thiếu quyền. Luồng sinh file thật (.docx/.xlsx/.zip) sẽ hoàn thiện ở Phase 4.</p>
+</div>
+
+<div style="flex-grow: 1; min-height: 0; display: flex; gap: 24px">
+
+<div style="width: 640px; flex-shrink: 0; background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 24px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 12px 32px rgba(20,20,30,0.10)">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 22px; font-weight: 700">Xuất dữ liệu OCR</span><span style="font-size: 13px; color: #4B4B57">35/38 phiếu đủ điều kiện</span></div>
+
+<div style="display: flex; gap: 8px">
+<label style="display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #DEDDE6; font-size: 14px"><input type="radio" name="scope"> Phiếu này</label>
+<label style="display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 8px; border: 2px solid #4F46E5; background: #EEF2FF; font-size: 14px"><input type="radio" name="scope" checked> Cả đợt (38 phiếu)</label>
+<label style="display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid #DEDDE6; font-size: 14px"><input type="radio" name="scope"> Phiếu đang chọn</label>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<label style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start"><input type="checkbox" checked style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><b style="font-size: 15px">Word · .docx</b><span style="font-size: 13px; line-height: 19px; color: #4B4B57">Điền chữ đã duyệt vào mẫu .docx gốc</span></span></label>
+<label style="border: 2px solid #4F46E5; background: #F5F7FF; border-radius: 10px; padding: 11px 13px; display: flex; gap: 10px; align-items: flex-start"><input type="checkbox" checked style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><b style="font-size: 15px">Excel · .xlsx</b><span style="font-size: 13px; line-height: 19px; color: #4B4B57">Mỗi loại phiếu 1 sheet, mỗi trường 1 cột</span></span></label>
+<label style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start"><input type="checkbox" style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><b style="font-size: 15px">Markdown · .md</b><span style="font-size: 13px; line-height: 19px; color: #4B4B57">Theo template, sẵn sàng đọc và lưu trữ</span></span></label>
+<label style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start"><input type="checkbox" style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><b style="font-size: 15px">Kho tri thức RAG</b><span style="font-size: 13px; line-height: 19px; color: #4B4B57">Bỏ toàn bộ trường PII, nạp vào /labeler/knowledge</span></span></label>
+<label style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start"><input type="checkbox" style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><b style="font-size: 15px">JSON</b><span style="font-size: 13px; line-height: 19px; color: #4B4B57">Đầy đủ bbox_norm, words, lịch sử, dấu màu</span></span></label>
+<label style="border: 1px solid #DEDDE6; border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: flex-start"><input type="checkbox" style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><b style="font-size: 15px">Bộ dữ liệu huấn luyện</b><span style="font-size: 13px; line-height: 19px; color: #4B4B57">Cặp (ảnh cắt, chữ đã duyệt) để fine-tune OCR</span></span></label>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px; font-size: 14px">
+<label style="display: flex; align-items: center; gap: 8px"><input type="checkbox" checked> Chỉ lấy phiếu không còn dấu đỏ</label>
+<label style="display: flex; align-items: center; gap: 8px"><input type="checkbox"> Kèm ghi chú và dấu màu</label>
+</div>
+
+<div style="margin-top: auto; display: flex; justify-content: space-between; align-items: center">
+<span style="font-size: 13px; color: #4B4B57">Chế độ an toàn PII đang bật</span>
+<button style="height: 44px; padding: 0 20px; border-radius: 10px; border: none; background: #4F46E5; font: inherit; font-size: 15px; font-weight: 600; color: #FFFFFF">Xuất dữ liệu (Phase 4)</button>
+</div>
+</div>
+
+<div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #4B4B57">XEM TRƯỚC DỮ LIỆU (CHE PII KHI THIẾU QUYỀN)</div>
+<div style="border: 1px solid #DEDDE6; border-radius: 8px; overflow: hidden; font-size: 13px">
+<div style="display: grid; grid-template-columns: 90px 150px 1fr; background: #EEF5EF; font-weight: 600; font-family: 'JetBrains Mono', monospace; font-size: 12px"><span style="padding: 8px; border-right: 1px solid #DEDDE6">ma_phieu</span><span style="padding: 8px; border-right: 1px solid #DEDDE6">c01.ho_ten (PII)</span><span style="padding: 8px">c09.tra_loi</span></div>
+<div style="display: grid; grid-template-columns: 90px 150px 1fr; border-top: 1px solid #DEDDE6"><span style="padding: 8px; border-right: 1px solid #DEDDE6">B1-0125</span><span style="padding: 8px; border-right: 1px solid #DEDDE6; color: #6B7280">[Đã ẩn dữ liệu cá nhân]</span><span style="padding: 8px; white-space: nowrap; overflow: hidden">Hoa thâm, có mốc trắng…</span></div>
+<div style="display: grid; grid-template-columns: 90px 150px 1fr; border-top: 1px solid #DEDDE6"><span style="padding: 8px; border-right: 1px solid #DEDDE6">B1-0126</span><span style="padding: 8px; border-right: 1px solid #DEDDE6; color: #6B7280">[Đã ẩn dữ liệu cá nhân]</span><span style="padding: 8px; white-space: nowrap; overflow: hidden">Lá non chuyển nâu, chùm hoa…</span></div>
+<div style="display: grid; grid-template-columns: 90px 150px 1fr; border-top: 1px solid #DEDDE6"><span style="padding: 8px; border-right: 1px solid #DEDDE6">B1-0127</span><span style="padding: 8px; border-right: 1px solid #DEDDE6; color: #6B7280">[Đã ẩn dữ liệu cá nhân]</span><span style="padding: 8px; white-space: nowrap; overflow: hidden">Chùm hoa bị thâm đen từ đầu ngọn…</span></div>
+</div>
+</div>
+<div style="background: #17171C; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 10px; flex-grow: 1">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #C9C8D6">XEM TRƯỚC MARKDOWN (KHÔNG CHỨA PII)</div>
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 21px; color: #E2E1EA; white-space: pre-line">## Phần I. Nhận dạng sâu đục cuống quả và bệnh sương mai
+
+**Câu 8.** Nhận biết quả bị sâu đục cuống bằng dấu hiệu nào?
+- [x] Có phân sâu màu nâu ở cuống
+- [ ] Có lỗ nhỏ ở cuống quả
+- [x] Quả rụng khi còn non
+
+**Câu 9.** Dấu hiệu đầu tiên của bệnh sương mai…
+&gt; Chùm hoa bị thâm đen từ đầu ngọn, sáng sớm thấy lớp mốc trắng như bụi, hoa khô rụng dần
+
+&lt;!-- phieu: B1-0127 · source_type: ocr_phieu --&gt;</div>
+</div>
+</div>
+
+</div>
+</div>
+</body>
+</html>

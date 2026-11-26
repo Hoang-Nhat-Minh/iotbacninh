@@ -212,10 +212,22 @@ class OcrPhase0IntegrationTest extends TestCase
         $this->seed(OcrModelSeeder::class);
         $this->seed(OcrModelSeeder::class);
 
-        $this->assertDatabaseCount('label_ocr_models', 6);
+        $this->assertDatabaseCount('label_ocr_models', 3);
+        $this->assertDatabaseMissing('label_ocr_models', ['provider' => 'mock']);
+        $this->assertDatabaseMissing('label_ocr_models', ['provider' => 'local_python']);
+        $this->assertDatabaseMissing('label_ocr_models', ['provider' => 'google_vision']);
+        $this->assertDatabaseMissing('label_ocr_models', ['provider' => 'azure_di']);
         $this->assertDatabaseHas('label_ocr_models', [
-            'provider' => 'mock',
+            'provider' => 'local_openai',
             'enabled' => true,
+        ]);
+        $this->assertDatabaseHas('label_ocr_models', [
+            'provider' => 'openai_compatible',
+            'enabled' => false,
+        ]);
+        $this->assertDatabaseHas('label_ocr_models', [
+            'provider' => 'llamaparse',
+            'enabled' => false,
         ]);
 
         $onlineModel = LabelOcrModel::query()->where('provider', 'openai_compatible')->firstOrFail();
@@ -300,5 +312,87 @@ class OcrPhase0IntegrationTest extends TestCase
         $nfc = UnicodeNormalizer::nfc($nfd);
 
         $this->assertSame('Tiếng Việt', $nfc);
+    }
+
+    public function test_template_detail_page_and_chip_filters_work(): void
+    {
+        Http::fake([
+            '*/v1/health' => Http::response(['ok' => true], 200),
+        ]);
+
+        $this->seed(OcrModelSeeder::class);
+
+        $admin = $this->createUserWithRole('admin', 'Quản trị viên', '1008');
+        $manager = $this->createUserWithRole('manager', 'Cán bộ quản lý', '1009');
+        $user = $this->createUserWithRole('user', 'Người dùng thường', '1010');
+
+        $template = LabelOcrTemplate::create([
+            'template_id' => 'b1',
+            'version' => '1.0',
+            'kind' => 'questionnaire',
+            'title' => 'Phiếu B1',
+            'pages' => 2,
+            'schema' => [
+                'fields' => [
+                    [
+                        'id' => 'c09.tra_loi',
+                        'page' => 2,
+                        'type' => 'text_block',
+                        'question' => 'Câu 9',
+                        'label' => 'Dấu hiệu đầu tiên của bệnh sương mai',
+                        'verbatim' => true,
+                        'pii' => false,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->actingAs($user)
+            ->getJson("/labeler/ocr/templates/{$template->id}")
+            ->assertForbidden();
+
+        $this->actingAs($manager)
+            ->get("/labeler/ocr/templates/{$template->id}?page=2")
+            ->assertOk()
+            ->assertSee('Trường đang chọn')
+            ->assertSee('c09.tra_loi')
+            ->assertSee('Dấu hiệu đầu tiên của bệnh sương mai');
+
+        LabelOcrForm::create([
+            'template_id' => 'b1',
+            'template_version' => '1.0',
+            'code' => 'B1-101',
+            'status' => 'ready',
+            'created_by' => $admin->id,
+        ]);
+
+        LabelOcrForm::create([
+            'template_id' => 'b1',
+            'template_version' => '1.0',
+            'code' => 'B1-102',
+            'status' => 'approved',
+            'created_by' => $admin->id,
+        ]);
+
+        $this->actingAs($manager)
+            ->get('/labeler/ocr?status=ready')
+            ->assertOk()
+            ->assertSee('B1-101')
+            ->assertDontSee('B1-102');
+
+        LabelOcrModel::create([
+            'name' => 'Online Filter Check Model',
+            'kind' => 'online',
+            'provider' => 'openai_compatible',
+            'config' => [],
+            'enabled' => false,
+        ]);
+
+        $this->actingAs($admin)
+            ->get('/labeler/ocr/models?kind=local')
+            ->assertOk()
+            ->assertViewHas('models', fn ($models) => $models->isNotEmpty() && $models->every(fn ($m) => $m->kind === 'local'))
+            ->assertSee('PaddleOCR-VL (Local OpenAI Schema)')
+            ->assertDontSee('Online Filter Check Model');
     }
 }

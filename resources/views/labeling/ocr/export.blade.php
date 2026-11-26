@@ -15,107 +15,248 @@
                     Xuất Dữ Liệu OCR &amp; Đẩy Kho Tri Thức
                 </h4>
                 <p class="page-subtitle">
-                    Tổng hợp phiếu đã duyệt để xuất Word, Excel, Markdown, JSON, bộ dữ liệu huấn luyện hoặc nạp vào RAG Knowledge Base.
+                    Chọn phạm vi và định dạng xuất từ dữ liệu đã duyệt, hoặc đẩy tri thức đã làm sạch vào RAG Knowledge Base.
                 </p>
             </div>
         </div>
 
         @include('labeling.ocr.partials.alerts')
 
-        <div class="row g-3 mb-4">
-            <div class="col-md-4">
-                <div class="dash-card h-100 d-flex align-items-center gap-3">
-                    <div class="ocr-kpi-icon" style="background: rgba(79, 70, 229, 0.1); color: var(--labeler-primary);">
-                        <i class="bi bi-file-earmark-word"></i>
-                    </div>
-                    <div>
-                        <div class="fw-bold">Word (.docx) &amp; Excel (.xlsx)</div>
-                        <div class="text-muted-labeler">Điền mẫu gốc &amp; tổng hợp theo từng loại phiếu (Phase 4).</div>
-                    </div>
+        <div class="ocr-export-grid">
+            <!-- Cột trái: Bảng cấu hình xuất dữ liệu (mockup 08) -->
+            <div class="ocr-card-surface d-flex flex-column gap-3">
+                <div class="d-flex justify-content-between align-items-center">
+                    <h5 class="fw-bold mb-0">Xuất dữ liệu</h5>
+                    <span class="ocr-badge ocr-badge-ready">Thực thi ở Phase 4</span>
                 </div>
-            </div>
-            <div class="col-md-4">
-                <div class="dash-card h-100 d-flex align-items-center gap-3">
-                    <div class="ocr-kpi-icon" style="background: rgba(16, 185, 129, 0.1); color: #059669;">
-                        <i class="bi bi-database-fill-up"></i>
-                    </div>
-                    <div>
-                        <div class="fw-bold">Đẩy vào RAG Knowledge Base</div>
-                        <div class="text-muted-labeler">Loại bỏ toàn bộ trường <code>pii: true</code> trước khi nạp (Phase 4).</div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-md-4">
-                <div class="dash-card h-100 d-flex align-items-center gap-3">
-                    <div class="ocr-kpi-icon" style="background: rgba(245, 158, 11, 0.1); color: #d97706;">
-                        <i class="bi bi-archive"></i>
-                    </div>
-                    <div>
-                        <div class="fw-bold">Markdown / JSON / Training ZIP</div>
-                        <div class="text-muted-labeler">Xuất dữ liệu kiểm chứng và ảnh cắt dòng fine-tune (Phase 4).</div>
-                    </div>
-                </div>
-            </div>
-        </div>
 
-        <div class="row g-4">
-            <div class="col-lg-7">
-                <div class="dash-card h-100">
-                    <h6 class="fw-bold mb-3">
-                        <i class="bi bi-check2-square text-primary me-2"></i>
-                        Thống Kê Phiếu Đã Duyệt Theo Mẫu
-                    </h6>
-                    <div class="table-responsive">
-                        <table class="table table-labeler align-middle mb-0">
-                            <thead>
-                                <tr>
-                                    <th>Mã mẫu</th>
-                                    <th>Tên mẫu phiếu</th>
-                                    <th class="text-end">Số phiếu đã duyệt</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @forelse ($templates as $tpl)
-                                    <tr>
-                                        <td class="mono fw-bold text-primary">{{ $tpl->template_id }}</td>
-                                        <td>{{ $tpl->title }}</td>
-                                        <td class="text-end">
-                                            <span class="badge badge-soft-success">
-                                                {{ $approvedCounts[$tpl->template_id] ?? 0 }} phiếu
-                                            </span>
-                                        </td>
-                                    </tr>
-                                @empty
-                                    <tr>
-                                        <td colspan="3" class="text-center py-4 text-muted-labeler">
-                                            Chưa có mẫu phiếu nào được đồng bộ.
-                                        </td>
-                                    </tr>
-                                @endforelse
-                            </tbody>
-                        </table>
-                    </div>
+                <!-- Phạm vi xuất -->
+                <div class="d-flex flex-wrap gap-2" id="ocr-export-scopes">
+                    <label class="ocr-scope-pill">
+                        <input type="radio" name="export_scope" value="single" class="form-check-input mt-0">
+                        <span>Phiếu này</span>
+                    </label>
+                    <label class="ocr-scope-pill is-selected">
+                        <input type="radio" name="export_scope" value="batch" class="form-check-input mt-0" checked>
+                        <span>Cả đợt ({{ $totalFormsCount }} phiếu)</span>
+                    </label>
+                    <label class="ocr-scope-pill">
+                        <input type="radio" name="export_scope" value="selected" class="form-check-input mt-0">
+                        <span>Phiếu đang chọn</span>
+                    </label>
+                </div>
+
+                <!-- Lọc theo mẫu phiếu -->
+                <div>
+                    <label class="form-label mb-1" for="ocr-export-template">Mẫu phiếu áp dụng</label>
+                    <select id="ocr-export-template" class="form-select">
+                        <option value="">Tất cả mẫu ({{ $templates->count() }} mẫu đã đồng bộ)</option>
+                        @foreach ($templates as $tpl)
+                            <option value="{{ $tpl->template_id }}">
+                                {{ strtoupper($tpl->template_id) }} · {{ $tpl->title }} ({{ $approvedCounts[$tpl->template_id] ?? 0 }} đã duyệt)
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <!-- Lưới 6 định dạng -->
+                <div class="ocr-format-grid" id="ocr-export-formats">
+                    <label class="ocr-format-card is-selected">
+                        <input type="checkbox" class="form-check-input mt-1 ocr-format-check" value="docx" checked>
+                        <span class="d-flex flex-column gap-1">
+                            <strong style="font-size: 15px;">Word · .docx</strong>
+                            <span class="text-muted" style="font-size: 13px;">Điền chữ đã sửa vào đúng file mẫu gốc, ô ☐ thành ☒</span>
+                        </span>
+                    </label>
+
+                    <label class="ocr-format-card is-selected">
+                        <input type="checkbox" class="form-check-input mt-1 ocr-format-check" value="xlsx" checked>
+                        <span class="d-flex flex-column gap-1">
+                            <strong style="font-size: 15px;">Excel · .xlsx</strong>
+                            <span class="text-muted" style="font-size: 13px;">Mỗi loại phiếu một sheet, mỗi trường một cột, tách cột ô tick</span>
+                        </span>
+                    </label>
+
+                    <label class="ocr-format-card">
+                        <input type="checkbox" class="form-check-input mt-1 ocr-format-check" value="md">
+                        <span class="d-flex flex-column gap-1">
+                            <strong style="font-size: 15px;">Markdown · .md</strong>
+                            <span class="text-muted" style="font-size: 13px;">Render theo <code>template.md.j2</code>, nhóm theo Phần</span>
+                        </span>
+                    </label>
+
+                    <label class="ocr-format-card">
+                        <input type="checkbox" class="form-check-input mt-1 ocr-format-check" value="knowledge">
+                        <span class="d-flex flex-column gap-1">
+                            <strong style="font-size: 15px;">Kho tri thức RAG</strong>
+                            <span class="text-muted" style="font-size: 13px;">Nạp vào <code>/labeler/knowledge</code>, bỏ toàn bộ <code>pii: true</code></span>
+                        </span>
+                    </label>
+
+                    <label class="ocr-format-card">
+                        <input type="checkbox" class="form-check-input mt-1 ocr-format-check" value="json">
+                        <span class="d-flex flex-column gap-1">
+                            <strong style="font-size: 15px;">JSON đầy đủ</strong>
+                            <span class="text-muted" style="font-size: 13px;">Toạ độ, độ tin cậy, từ OCR, lịch sử và đánh dấu</span>
+                        </span>
+                    </label>
+
+                    <label class="ocr-format-card">
+                        <input type="checkbox" class="form-check-input mt-1 ocr-format-check" value="training">
+                        <span class="d-flex flex-column gap-1">
+                            <strong style="font-size: 15px;">Bộ dữ liệu huấn luyện</strong>
+                            <span class="text-muted" style="font-size: 13px;">Ảnh cắt dòng + <code>labels.jsonl</code> để fine-tune OCR</span>
+                        </span>
+                    </label>
+                </div>
+
+                <!-- Chọn Kho tri thức RAG đích -->
+                <div>
+                    <label class="form-label mb-1" for="ocr-export-kb">Kho tri thức RAG đích (khi đẩy tri thức)</label>
+                    <select id="ocr-export-kb" class="form-select">
+                        @forelse ($knowledgeBases as $kb)
+                            <option value="{{ $kb->id }}">{{ $kb->name }}</option>
+                        @empty
+                            <option value="">Chưa có Kho tri thức đang hoạt động</option>
+                        @endforelse
+                    </select>
+                </div>
+
+                <!-- Tùy chọn lọc -->
+                <div class="d-flex flex-column gap-2">
+                    <label class="d-flex align-items-center gap-2 mb-0">
+                        <input type="checkbox" class="form-check-input mt-0" checked>
+                        <span>Chỉ lấy phiếu không còn dấu đỏ</span>
+                    </label>
+                    <label class="d-flex align-items-center gap-2 mb-0">
+                        <input type="checkbox" class="form-check-input mt-0">
+                        <span>Kèm ghi chú và dấu màu</span>
+                    </label>
+                </div>
+
+                <div class="mt-auto pt-3 border-top d-flex flex-wrap justify-content-between align-items-center gap-2"
+                    style="border-color: var(--ocr-divider) !important;">
+                    <span class="small text-muted">{{ $eligibleFormsCount }}/{{ $totalFormsCount }} phiếu đủ điều kiện xuất</span>
+                    <button type="button" class="btn btn-primary-gradient px-4" id="ocr-export-submit-btn" disabled>
+                        <i class="bi bi-download"></i>
+                        <span>Xuất 2 định dạng (Phase 4)</span>
+                    </button>
                 </div>
             </div>
 
-            <div class="col-lg-5">
-                <div class="dash-card h-100">
-                    <h6 class="fw-bold mb-3">
-                        <i class="bi bi-database-fill-gear text-primary me-2"></i>
-                        Kho Tri Thức RAG Đích Hiện Có
-                    </h6>
-                    @forelse ($knowledgeBases as $kb)
-                        <div class="p-3 rounded-3 mb-2" style="background: #f8fafc; border: 1px solid var(--labeler-border);">
-                            <div class="fw-semibold">{{ $kb->name }}</div>
-                            <div class="text-muted-labeler small">{{ $kb->description ?: 'Kho tri thức RAG sẵn sàng nhận dữ liệu.' }}</div>
+            <!-- Cột phải: Xem trước Excel & Markdown (mockup 08) -->
+            <div class="d-flex flex-column gap-3">
+                <div class="ocr-card-surface d-flex flex-column gap-3">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span class="ocr-section-kicker">Xem trước Excel</span>
+                        <span class="small text-muted">
+                            {{ $previewForms->isNotEmpty() ? 'Dữ liệu từ DB' : 'Mẫu minh hoạ cấu trúc cột' }}
+                        </span>
+                    </div>
+
+                    <div class="ocr-excel-preview">
+                        <div class="ocr-excel-row ocr-excel-head">
+                            <span class="ocr-excel-cell">ma_phieu</span>
+                            <span class="ocr-excel-cell">mau</span>
+                            <span class="ocr-excel-cell">trang_thai</span>
+                            <span class="ocr-excel-cell">noi_dung_trich</span>
                         </div>
-                    @empty
-                        <div class="text-muted-labeler py-3">
-                            Chưa có Kho tri thức nào ở trạng thái hoạt động. Có thể tạo mới tại mục <strong>RAG Knowledge Base</strong>.
-                        </div>
-                    @endforelse
+                        @forelse ($previewForms as $pf)
+                            @php
+                                $firstField = $pf->fields->first();
+                            @endphp
+                            <div class="ocr-excel-row">
+                                <span class="ocr-excel-cell mono">{{ $pf->code ?: '#OCR-' . $pf->id }}</span>
+                                <span class="ocr-excel-cell">{{ strtoupper($pf->template_id) }}</span>
+                                <span class="ocr-excel-cell">{{ __('ocr.form_statuses.' . $pf->status, [], 'vi') }}</span>
+                                <span class="ocr-excel-cell">{{ $firstField?->value ?: ($firstField?->ocr_text ?: 'Chưa có dữ liệu trường') }}</span>
+                            </div>
+                        @empty
+                            <div class="ocr-excel-row">
+                                <span class="ocr-excel-cell mono">B1-0125</span>
+                                <span class="ocr-excel-cell">B1</span>
+                                <span class="ocr-excel-cell">Đã duyệt</span>
+                                <span class="ocr-excel-cell">Hoa thâm, có mốc trắng…</span>
+                            </div>
+                            <div class="ocr-excel-row">
+                                <span class="ocr-excel-cell mono">B1-0126</span>
+                                <span class="ocr-excel-cell">B1</span>
+                                <span class="ocr-excel-cell">Đã duyệt</span>
+                                <span class="ocr-excel-cell">Lá non chuyển nâu, chùm hoa…</span>
+                            </div>
+                            <div class="ocr-excel-row">
+                                <span class="ocr-excel-cell mono">B1-0127</span>
+                                <span class="ocr-excel-cell">B1</span>
+                                <span class="ocr-excel-cell">Đang đối soát</span>
+                                <span class="ocr-excel-cell">Chùm hoa bị thâm đen từ đầu ngọn…</span>
+                            </div>
+                        @endforelse
+                    </div>
                 </div>
+
+                <div class="ocr-code-preview flex-grow-1 p-4" style="border-radius: 14px;">
+                    <div class="ocr-section-kicker mb-2" style="color: #c9c8d6;">XEM TRƯỚC MARKDOWN</div>## Phần I. Nhận dạng sâu đục cuống quả và bệnh sương mai
+
+**Câu 8.** Nhận biết quả bị sâu đục cuống bằng dấu hiệu nào?
+- [x] Có phân sâu màu nâu ở cuống
+- [ ] Có lỗ nhỏ ở cuống quả
+- [x] Quả rụng khi còn non
+
+**Câu 9.** Dấu hiệu đầu tiên của bệnh sương mai…
+&gt; Chùm hoa bị thâm đen từ đầu ngọn, sáng sớm thấy lớp mốc trắng như bụi
+
+&lt;!-- phieu: B1-0127 · trang_thai: mau_xem_truoc --&gt;</div>
             </div>
         </div>
     </div>
 @endsection
+
+@push('scripts')
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const scopePills = document.querySelectorAll('#ocr-export-scopes .ocr-scope-pill');
+            scopePills.forEach(function (pill) {
+                const radio = pill.querySelector('input[type="radio"]');
+                if (!radio) return;
+                radio.addEventListener('change', function () {
+                    scopePills.forEach(p => p.classList.remove('is-selected'));
+                    if (radio.checked) {
+                        pill.classList.add('is-selected');
+                    }
+                });
+            });
+
+            const formatCards = document.querySelectorAll('#ocr-export-formats .ocr-format-card');
+            const submitBtn = document.getElementById('ocr-export-submit-btn');
+
+            function updateFormatSelection() {
+                let count = 0;
+                formatCards.forEach(function (card) {
+                    const cb = card.querySelector('.ocr-format-check');
+                    if (cb && cb.checked) {
+                        card.classList.add('is-selected');
+                        count++;
+                    } else {
+                        card.classList.remove('is-selected');
+                    }
+                });
+                if (submitBtn) {
+                    const span = submitBtn.querySelector('span');
+                    if (span) {
+                        span.textContent = count > 0
+                            ? `Xuất ${count} định dạng (Phase 4)`
+                            : 'Chọn ít nhất 1 định dạng (Phase 4)';
+                    }
+                }
+            }
+
+            formatCards.forEach(function (card) {
+                const cb = card.querySelector('.ocr-format-check');
+                if (cb) {
+                    cb.addEventListener('change', updateFormatSelection);
+                }
+            });
+            updateFormatSelection();
+        });
+    </script>
+@endpush

@@ -40,7 +40,7 @@ chown -R www-data:www-data storage bootstrap/cache
 # 2. Chạy migration tạo 16 bảng label_ocr_*
 php artisan migrate --force
 
-# 3. Khởi tạo cấu hình mô hình OCR mặc định (mock đang bật, các provider khác đang tắt)
+# 3. Khởi tạo cấu hình 3 mô hình OCR tinh gọn (LlamaParse, Gemini 3.8 Flash, PaddleOCR-VL Local OpenAI)
 php artisan db:seed --class=OcrModelSeeder
 
 # 4. Đồng bộ danh sách mẫu phiếu từ dịch vụ Python ocr_service
@@ -140,3 +140,25 @@ Mọi request từ Laravel gửi tới `ocr_service` đều đính kèm header:
    php artisan ocr:sync-templates
    ```
    (hoặc bấm nút **Đồng bộ mẫu từ dịch vụ OCR** tại `/labeler/ocr/templates` bằng tài khoản admin). Các phiếu cũ giữ nguyên `template_version` đã xử lý; phiếu mới dùng phiên bản mới nhất.
+
+---
+
+## 6. Quy ước `field_key` và schema mẫu
+
+Mọi mẫu phiếu (`b1`, `b2`, `b3`, `b4`, `ds5_b3`, `ds6_b4`) được trích trực tiếp từ tệp `.docx` nguồn sang ảnh tham chiếu **200 DPI** (`≈1654×2339 px`) kèm toàn bộ tọa độ `bbox: [x, y, w, h]` tính theo pixel của ảnh ở 200 DPI.
+
+- **Nguồn render (`render_source`)**:
+  - `word_pdf`: khi có sẵn file `.pdf` xuất từ Microsoft Word cạnh file `.docx` (giữ nguyên ngắt trang và vị trí bản in thật).
+  - `libreoffice`: dự phòng khi chỉ có `.docx` (lưu ý một số mẫu dài như `b2` có thể ngắt trang khác Word, ví dụ 8 trang thay vì 7 trang).
+- **Thông tin chung đầu trang 1**: `ma_phieu` (`form_code`), `ngay_dieu_tra` (`date`), `dia_diem` (`text_line`), `nguoi_dieu_tra` (`text_line`). Chữ ký cuối phiếu: `ky_nguoi_tra_loi`, `ky_nguoi_dieu_tra` (`signature`, `pii: true`).
+- **Câu hỏi phần thân (tiền tố `cNN`, 2 chữ số)**:
+  - Câu trả lời mở nhiều dòng: `cNN.tra_loi` (nếu tràn trang sau thêm `cNN.tra_loi_2`), gắn `verbatim: true` nếu là câu *"ghi nguyên văn"* hoặc *"Tình huống"*.
+  - Mục con có gạch đầu dòng / nhãn phụ: `cNN.<nhãn_slug>` (tối đa 4 từ không dấu, phân loại `number`, `percent`, `money`, `phone`, `text_line` hoặc `text_block`).
+  - Nhóm ô chọn: `cNN.chon` (`cNN.chon_2` nếu có nhiều nhóm); nếu có phương án `☐ Khác: …` thì dùng kiểu `checkbox_other` kèm `other_field: "cNN.khac"` và trường `text_line` `cNN.khac`.
+  - Bảng dữ liệu (`table`, kể cả bảng tách trang có lặp lại tiêu đề): trả về mỗi ô dưới dạng `cNN.<dòng>.<cột>`. `OcrFormStatusService::resolveFieldView()` tự động ánh xạ về `text_line` với tọa độ `bbox` và `page` riêng của ô đó.
+  - Ma trận lựa chọn (`checkbox_matrix`): mỗi dòng trả về `cNN.<dòng>`, `resolveFieldView()` ánh xạ về `checkbox_group` một lựa chọn theo các cột của ma trận.
+- **Danh sách ký nhận (`ds5_b3`, `ds6_b4`, `kind: roster`)**:
+  - Từng dòng 1–15: `row_NN.ho_ten`, `row_NN.chuc_vu_don_vi`, `row_NN.so_dien_thoai`, `row_NN.ky_nhan` (toàn bộ `pii: true`).
+  - Phần tổng kết & ký: `tong_cong`, `tong_so_nguoi`, `tong_so_tien`, `tong_so_tien_bang_chu`, `dia_danh`, `ngay_lap`, `ky_nguoi_lap`, `ky_chu_nhiem`, `ky_thu_truong`.
+
+Repo dịch vụ Python `ocr_service` thực tế cần dùng cùng thuật toán trích mẫu và quy ước `field_key` như bộ sinh mẫu `build-templates.py` để khớp hoàn toàn với schema giao diện Laravel.

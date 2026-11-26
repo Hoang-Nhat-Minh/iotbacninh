@@ -22,6 +22,7 @@ return [
     'template_kinds' => [
         'questionnaire' => 'Phiếu hỏi',
         'roster' => 'Danh sách ký nhận',
+        'freeform' => 'OCR tự do',
     ],
 
     'model_kinds' => [
@@ -30,12 +31,9 @@ return [
     ],
 
     'providers' => [
-        'mock' => 'Mô phỏng tiếng Việt (Mock)',
-        'local_python' => 'Python nội bộ (VietOCR)',
-        'local_openai' => 'VLM tự host (Local OpenAI API)',
-        'openai_compatible' => 'OpenAI / Gemini Compatible (Online)',
-        'google_vision' => 'Google Cloud Vision (Online)',
-        'azure_di' => 'Azure Document Intelligence (Online)',
+        'llamaparse' => 'LlamaParse (Online)',
+        'openai_compatible' => 'Gemini / OpenAI Schema (Online)',
+        'local_openai' => 'PaddleOCR-VL / LLM OCR (Local OpenAI Schema)',
     ],
 
     'service_status' => [

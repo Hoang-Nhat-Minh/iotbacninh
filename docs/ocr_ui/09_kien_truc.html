@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Kiến trúc và công nghệ thực tế</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#4F46E5}a:hover{color:#3730A3}
+</style>
+</head>
+<body>
+<div style="width: 1440px; height: 960px; box-sizing: border-box; padding: 40px 48px; background: #F4F3F8; font-family: 'Be Vietnam Pro', sans-serif; color: #17171C; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.12em; color: #4B4B57">CẢNH 09 · KIẾN TRÚC THỰC TẾ (NHÁNH FEATURE/OCR)</div>
+<h1 style="margin: 0; font-size: 32px; line-height: 42px; font-weight: 700">Laravel 10 + MySQL 8 sở hữu dữ liệu, Python service độc lập xử lý OCR</h1>
+<p style="margin: 0; font-size: 16px; line-height: 25px; color: #4B4B57; max-width: 1040px">Tách sạch 2 thành phần: repo Laravel chỉ thêm đúng 6 file cấu hình/route/sidebar dùng chung + namespace OCR riêng (0 file .py/.docx), giao tiếp qua HTTP nội bộ kèm X-OCR-Token với dịch vụ OCR Python ngoài repo.</p>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px">
+
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 20px; font-weight: 700">Frontend &amp; Laravel</span><span style="background: #EEF2FF; color: #3730A3; font-size: 12px; padding: 3px 10px; border-radius: 10px">Blade + Bootstrap 5.3</span></div>
+<div style="display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 21px">
+<div style="display: flex; flex-direction: column"><b>Chia đôi, kéo thanh giữa</b><span style="color: #4B4B57">Split.js 1.6.5 (tĩnh trong public/vendor/ocr/)</span></div>
+<div style="display: flex; flex-direction: column"><b>Trình xem ảnh &amp; quét vùng</b><span style="color: #4B4B57">Konva 9.3.16 · zoom, xoay 90°, vẽ khung bbox_norm &amp; Quét vùng</span></div>
+<div style="display: flex; flex-direction: column"><b>Trình soạn thảo từng trường</b><span style="color: #4B4B57">Quill 2.0.3 + JS thuần (upload.js, workspace.js) · không Vite/npm</span></div>
+<div style="display: flex; flex-direction: column"><b>Giao diện &amp; phân quyền</b><span style="color: #4B4B57">layouts/labeler (#4F46E5) · auth + role:admin,manager + PII</span></div>
+<div style="display: flex; flex-direction: column"><b>Điểm chạm với main</b><span style="color: #4B4B57">Chỉ 6 file additive (routes/web, filesystems, services, queue, sidebar, .env.example)</span></div>
+</div>
+</div>
+
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 20px; font-weight: 700">CSDL, Hàng đợi &amp; Bảo mật</span><span style="background: #F1EAFB; color: #4A2D96; font-size: 12px; padding: 3px 10px; border-radius: 10px">MySQL 8 · Queue OCR</span></div>
+<div style="display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 21px">
+<div style="display: flex; flex-direction: column"><b>Cơ sở dữ liệu (Additive-only)</b><span style="color: #4B4B57">16 bảng mới label_ocr_* · utf8mb4_bin + UnicodeNormalizer NFC</span></div>
+<div style="display: flex; flex-direction: column"><b>Hàng đợi nền</b><span style="color: #4B4B57">ProcessOcrPage (database, --queue=ocr, DB_QUEUE_RETRY_AFTER=360, --memory=512)</span></div>
+<div style="display: flex; flex-direction: column"><b>Lưu trữ riêng tư &amp; che PII</b><span style="color: #4B4B57">storage/app/ocr (disk private) · GD mask PII fail-closed (HTTP 503)</span></div>
+<div style="display: flex; flex-direction: column"><b>Bảo vệ IDOR, SSRF &amp; Secret</b><span style="color: #4B4B57">Chặn IDOR job/mark/roster · encrypted secret · chặn 169.254.x.x &amp; đổi host</span></div>
+<div style="display: flex; flex-direction: column"><b>Kiểm thử cô lập DB</b><span style="color: #4B4B57">30/30 PHPUnit test trên iotbacninh_testing (không đụng DB thật)</span></div>
+</div>
+</div>
+
+<div style="background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span style="font-size: 20px; font-weight: 700">Dịch vụ OCR Python</span><span style="background: #E3F4EA; color: #1F5F3D; font-size: 12px; padding: 3px 10px; border-radius: 10px">127.0.0.1:9060</span></div>
+<div style="display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 21px">
+<div style="display: flex; flex-direction: column"><b>HTTP Server nội bộ</b><span style="color: #4B4B57">mock-ocr-service.py (ThreadingHTTPServer) + X-OCR-Token HMAC + 45 MB limit</span></div>
+<div style="display: flex; flex-direction: column"><b>3 Provider chuẩn</b><span style="color: #4B4B57">local_openai (PaddleOCR-VL), openai_compatible (Gemini), llamaparse</span></div>
+<div style="display: flex; flex-direction: column"><b>Xử lý PDF &amp; ảnh chống OOM</b><span style="color: #4B4B57">PyMuPDF 200 DPI + OpenCV + nén JPEG q=86 + tiến độ /v1/progress</span></div>
+<div style="display: flex; flex-direction: column"><b>Nhập .docx không LibreOffice</b><span style="color: #4B4B57">Parser XML thuần (zipfile + ElementTree) + chống zip-bomb 20 MB &amp; DOCTYPE</span></div>
+<div style="display: flex; flex-direction: column"><b>Cache 0 credit</b><span style="color: #4B4B57">llamaparse_client.py + ocr-cache/ SHA-256 + LlamaCloud history</span></div>
+</div>
+</div>
+
+</div>
+
+<div style="flex-grow: 1; min-height: 0; display: flex; gap: 20px">
+<div style="flex-grow: 1; background: #17171C; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #C9C8D6">MỘT TRƯỜNG ĐƯỢC LƯU THẾ NÀO TRONG MYSQL</div>
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 21px; color: #E2E1EA; white-space: pre">field_key: "c09.tra_loi"   page_no: 2   status: "approved"
+bbox_norm: [0.11, 0.41, 0.79, 0.085]    ← bbox_source: "scan" (gắn thẳng ảnh scan)
+ocr_text: "...mốc trăng như bui..."     value: "...mốc trắng như bụi..." (NFC)
+model_results: [{ model: "LlamaParse" }, { model: "Gemini 3.8" }]  ← so sánh không ghi đè
+events: label_ocr_field_events   marks: label_ocr_marks (red|orange|green|purple)</div>
+</div>
+<div style="width: 420px; flex-shrink: 0; background: #FFFFFF; border: 1px solid #DEDDE6; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 13px; font-weight: 600; letter-spacing: 0.1em; color: #4B4B57">VÌ SAO CHỌN KIẾN TRÚC NÀY</div>
+<div style="font-size: 14px; line-height: 22px; color: #2E2E38">Tách repo Python ra ngoài giúp quy trình deploy Laravel (<span style="font-family: monospace">composer install</span>, <span style="font-family: monospace">migrate --force</span>) không gánh thư viện AI/PDF và không đụng dữ liệu hệ thống đang chạy.</div>
+<div style="font-size: 14px; line-height: 22px; color: #2E2E38">Dùng <span style="font-family: monospace">bbox_norm</span> trực tiếp trên ảnh scan + nhập <span style="font-family: monospace">.docx</span> XML thuần giúp thêm mẫu mới và OCR lại chính xác không phụ thuộc LibreOffice.</div>
+</div>
+</div>
+
+</div>
+</body>
+</html>

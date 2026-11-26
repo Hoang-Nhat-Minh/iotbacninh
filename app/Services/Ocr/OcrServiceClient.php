@@ -29,6 +29,11 @@ class OcrServiceClient
         $this->connectTimeout = $connectTimeout ?? (int) config('services.ocr.connect_timeout', 5);
     }
 
+    public function getBaseUrl(): string
+    {
+        return $this->baseUrl;
+    }
+
     /**
      * Kiểm tra trạng thái hoạt động của dịch vụ OCR Python.
      */
@@ -39,19 +44,45 @@ class OcrServiceClient
         return $this->decodeJsonResponse($response, '/v1/health');
     }
 
-    public function isHealthy(): bool
+    /**
+     * Trả thông tin chẩn đoán kết nối tới dịch vụ OCR Python.
+     *
+     * @return array{ok: bool, base_url: string, latency_ms: int, detail: ?array, error: ?string}
+     */
+    public function diagnoseHealth(): array
     {
+        $started = microtime(true);
+
         try {
             $data = $this->health();
+            $latencyMs = (int) round((microtime(true) - $started) * 1000);
+            $ok = array_key_exists('ok', $data)
+                ? (bool) $data['ok']
+                : (($data['status'] ?? 'ok') !== 'error');
 
-            if (array_key_exists('ok', $data)) {
-                return (bool) $data['ok'];
-            }
+            return [
+                'ok' => $ok,
+                'base_url' => $this->baseUrl,
+                'latency_ms' => $latencyMs,
+                'detail' => $data,
+                'error' => null,
+            ];
+        } catch (OcrServiceException $e) {
+            $latencyMs = (int) round((microtime(true) - $started) * 1000);
 
-            return ($data['status'] ?? 'ok') !== 'error';
-        } catch (OcrServiceException) {
-            return false;
+            return [
+                'ok' => false,
+                'base_url' => $this->baseUrl,
+                'latency_ms' => $latencyMs,
+                'detail' => null,
+                'error' => $e->getMessage(),
+            ];
         }
+    }
+
+    public function isHealthy(): bool
+    {
+        return $this->diagnoseHealth()['ok'];
     }
 
     /**
@@ -69,10 +100,35 @@ class OcrServiceClient
      */
     public function getTemplatePageImage(string $templateId, int $pageNo): string
     {
+        if (! preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/i', $templateId)) {
+            throw new OcrServiceException('Mã mẫu phiếu không hợp lệ.');
+        }
+
+        $pageNo = max(1, $pageNo);
         $path = "/v1/templates/{$templateId}/pages/{$pageNo}.png";
         $response = $this->sendGet($path, $this->timeout, 1);
 
         $this->assertSuccessful($response, $path);
+
+        return $response->body();
+    }
+
+    /**
+     * Render 1 trang PDF thành ảnh PNG 200 DPI thông qua ocr_service.
+     */
+    public function renderPdfPage(string $pdfPath, int $pageNo, string $originalFilename = 'document.pdf'): string
+    {
+        $timeout = max($this->timeout, 60);
+        $response = $this->sendMultipart(
+            '/v1/pdf/page',
+            'file',
+            $pdfPath,
+            $originalFilename,
+            [['name' => 'page_no', 'contents' => (string) max(1, $pageNo)]],
+            $timeout
+        );
+
+        $this->assertSuccessful($response, '/v1/pdf/page');
 
         return $response->body();
     }
@@ -84,12 +140,25 @@ class OcrServiceClient
         string $filePath,
         string $originalFilename,
         ?string $templateHint = null,
-        ?array $modelConfig = null
+        ?array $modelConfig = null,
+        ?int $ocrJobId = null,
+        ?array $templateSchema = null
     ): array {
         $multipart = [];
 
         if ($templateHint !== null && $templateHint !== '') {
             $multipart[] = ['name' => 'template_hint', 'contents' => $templateHint];
+        }
+
+        if ($ocrJobId !== null && $ocrJobId > 0) {
+            $multipart[] = ['name' => 'ocr_job_id', 'contents' => (string) $ocrJobId];
+        }
+
+        if ($templateSchema !== null && ! empty($templateSchema)) {
+            $multipart[] = [
+                'name' => 'template_schema',
+                'contents' => json_encode($templateSchema, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            ];
         }
 
         if ($modelConfig !== null) {
@@ -99,9 +168,61 @@ class OcrServiceClient
             ];
         }
 
-        $response = $this->sendMultipart('/v1/process', 'file', $filePath, $originalFilename, $multipart);
+        $isOnline = ($modelConfig['kind'] ?? null) === 'online' || ($modelConfig['provider'] ?? null) === 'llamaparse';
+        $timeout = $isOnline ? max($this->timeout, 240) : max($this->timeout, 120);
+        $response = $this->sendMultipart('/v1/process', 'file', $filePath, $originalFilename, $multipart, $timeout);
 
         return $this->decodeJsonResponse($response, '/v1/process');
+    }
+
+    /**
+     * Gửi tệp .docx lên Python ocr_service để trích xuất tự động cấu trúc câu hỏi (không dùng LibreOffice).
+     */
+    public function parseTemplateDocx(string $filePath, string $originalFilename = 'template.docx'): array
+    {
+        $response = $this->sendMultipart(
+            '/v1/templates/parse-docx',
+            'file',
+            $filePath,
+            $originalFilename,
+            [],
+            max($this->timeout, 45)
+        );
+
+        return $this->decodeJsonResponse($response, '/v1/templates/parse-docx');
+    }
+
+    /**
+     * Lấy tiến độ chi tiết theo từng trang của các tác vụ đang chạy từ Python ocr_service.
+     *
+     * @param  array<int, int|string>  $jobIds
+     * @return array<string, array{progress?: int, stage?: string, pages_done?: int, total_pages?: int}>
+     */
+    public function getJobsProgress(array $jobIds): array
+    {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $jobIds),
+            static fn (int $id) => $id > 0
+        )));
+
+        if (empty($ids)) {
+            return [];
+        }
+
+        try {
+            $response = $this->request(2)->get('/v1/progress', [
+                'job_ids' => implode(',', $ids),
+            ]);
+            if (! $response->successful()) {
+                return [];
+            }
+
+            $decoded = json_decode($response->body(), true);
+
+            return is_array($decoded['jobs'] ?? null) ? $decoded['jobs'] : [];
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -109,6 +230,10 @@ class OcrServiceClient
      */
     public function reocr(array $payload, ?string $imagePath = null, string $filename = 'page.png'): array
     {
+        $cfg = is_array($payload['model_config'] ?? null) ? $payload['model_config'] : [];
+        $isOnline = ($cfg['kind'] ?? null) === 'online' || ($cfg['provider'] ?? null) === 'llamaparse';
+        $timeout = $isOnline ? max($this->timeout, 180) : null;
+
         if ($imagePath !== null) {
             $multipart = [];
             foreach ($payload as $key => $value) {
@@ -120,16 +245,32 @@ class OcrServiceClient
                 ];
             }
 
-            $response = $this->sendMultipart('/v1/ocr', 'image', $imagePath, $filename, $multipart);
+            $response = $this->sendMultipart('/v1/ocr', 'image', $imagePath, $filename, $multipart, $timeout);
         } else {
             try {
-                $response = $this->request()->post('/v1/ocr', $payload);
+                $response = $this->request($timeout)->post('/v1/ocr', $payload);
             } catch (ConnectionException $e) {
-                throw new OcrServiceException('Không thể kết nối tới dịch vụ OCR.', 0, null, $e);
+                throw $this->connectionException($e, $timeout);
             }
         }
 
         return $this->decodeJsonResponse($response, '/v1/ocr');
+    }
+
+    /**
+     * Kiểm tra kết nối và tính hợp lệ của API key / cấu hình mô hình (không tốn credit parse).
+     */
+    public function verifyModel(array $modelConfig): array
+    {
+        try {
+            $response = $this->request(30)->post('/v1/models/verify', [
+                'model_config' => $modelConfig,
+            ]);
+        } catch (ConnectionException $e) {
+            throw $this->connectionException($e, 30);
+        }
+
+        return $this->decodeJsonResponse($response, '/v1/models/verify');
     }
 
     /**
@@ -144,7 +285,8 @@ class OcrServiceClient
             ],
         ];
 
-        $response = $this->sendMultipart('/v1/models/test', 'file', $imagePath, $originalFilename, $multipart);
+        $timeout = (($modelConfig['provider'] ?? null) === 'llamaparse') ? max($this->timeout, 120) : null;
+        $response = $this->sendMultipart('/v1/models/test', 'file', $imagePath, $originalFilename, $multipart, $timeout);
 
         return $this->decodeJsonResponse($response, '/v1/models/test');
     }
@@ -196,7 +338,8 @@ class OcrServiceClient
         string $fileField,
         string $filePath,
         string $filename,
-        array $fields
+        array $fields,
+        ?int $timeout = null
     ): Response {
         $stream = fopen($filePath, 'rb');
         if ($stream === false) {
@@ -204,11 +347,11 @@ class OcrServiceClient
         }
 
         try {
-            $pending = $this->request()->attach($fileField, $stream, $filename);
+            $pending = $this->request($timeout)->attach($fileField, $stream, $filename);
 
             return $pending->post($path, $fields);
         } catch (ConnectionException $e) {
-            throw new OcrServiceException('Mất kết nối tới dịch vụ OCR khi gửi tệp.', 0, null, $e);
+            throw $this->connectionException($e, $timeout);
         } finally {
             fclose($stream);
         }
@@ -233,7 +376,7 @@ class OcrServiceClient
     {
         $this->assertSuccessful($response, $endpoint);
 
-        $data = $response->json();
+        $data = json_decode($response->body(), true);
         if (! is_array($data)) {
             throw new OcrServiceException("Phản hồi JSON không hợp lệ từ dịch vụ OCR ({$endpoint}).", $response->status());
         }
@@ -259,5 +402,26 @@ class OcrServiceClient
         };
 
         throw new OcrServiceException($message, $status, is_array($json) ? $json : null);
+    }
+
+    private function connectionException(ConnectionException $e, ?int $timeout = null): OcrServiceException
+    {
+        $msg = strtolower($e->getMessage());
+        $effectiveTimeout = $timeout ?? $this->timeout;
+        if (str_contains($msg, 'timed out') || str_contains($msg, 'curl error 28')) {
+            return new OcrServiceException(
+                "Hết thời gian chờ dịch vụ OCR ({$this->baseUrl}) phản hồi (timeout {$effectiveTimeout}s).",
+                0,
+                null,
+                $e
+            );
+        }
+
+        return new OcrServiceException(
+            "Không thể kết nối tới dịch vụ OCR nội bộ ({$this->baseUrl}). Kiểm tra dịch vụ ocr_service đã chạy chưa (không phải lỗi API key).",
+            0,
+            null,
+            $e
+        );
     }
 }

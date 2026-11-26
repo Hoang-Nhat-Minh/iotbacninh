@@ -53,6 +53,10 @@ class OcrTemplateSyncService
                     ->first();
 
                 if ($existing !== null) {
+                    $existingSchema = is_array($existing->schema) ? $existing->schema : [];
+                    if (! empty($existingSchema['custom']) || ! empty($existingSchema['custom_edited'])) {
+                        continue;
+                    }
                     $existing->fill([
                         'kind' => $kind,
                         'title' => $title,
