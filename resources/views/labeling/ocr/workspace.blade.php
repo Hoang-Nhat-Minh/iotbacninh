@@ -46,6 +46,7 @@
                 </span>
 
                 <a class="btn btn-outline-secondary" href="{{ route('labeler.ocr.forms.history', $form) }}">Lịch sử</a>
+                <a class="btn btn-outline-secondary" href="{{ route('labeler.ocr.export.index', ['form' => $form->id]) }}">Xuất phiếu</a>
                 <span id="ocr-presence" class="small"></span>
                 <span id="ocr-ws-save-indicator" class="small text-muted px-2">Sẵn sàng</span>
 

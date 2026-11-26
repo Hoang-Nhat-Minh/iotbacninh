@@ -180,6 +180,9 @@ class OcrPageImageController extends Controller
                 $hasNorm = is_array($norm) && count($norm) === 4 && (float) $norm[2] > 0 && (float) $norm[3] > 0;
                 $onThisPage = (int) ($field['page'] ?? 1) === $pageNo;
                 $hasTplBox = $onThisPage && is_array($field['bbox'] ?? null) && count($field['bbox']) === 4;
+                if ($onThisPage && ! $hasNorm && ! $hasTplBox) {
+                    abort(503, 'Thiếu tọa độ che dữ liệu cá nhân.');
+                }
                 if ($hasNorm || $hasTplBox) {
                     $piiDescriptors[] = [
                         'norm' => $hasNorm ? array_map('floatval', array_values($norm)) : null,
@@ -214,18 +217,18 @@ class OcrPageImageController extends Controller
             if ($desc['norm'] !== null) {
                 $n = $desc['norm'];
                 $boxes[] = [
-                    (int) round($n[0] * $imgW),
-                    (int) round($n[1] * $imgH),
-                    (int) round($n[2] * $imgW),
-                    (int) round($n[3] * $imgH),
+                    (int) floor($n[0] * $imgW),
+                    (int) floor($n[1] * $imgH),
+                    (int) ceil($n[2] * $imgW),
+                    (int) ceil($n[3] * $imgH),
                 ];
             } elseif ($desc['bbox'] !== null) {
                 [$bx, $by, $bw, $bh] = $desc['bbox'];
                 $boxes[] = [
-                    (int) round(($bx / $tplW) * $imgW),
-                    (int) round(($by / $tplH) * $imgH),
-                    (int) round(($bw / $tplW) * $imgW),
-                    (int) round(($bh / $tplH) * $imgH),
+                    (int) floor(($bx / $tplW) * $imgW),
+                    (int) floor(($by / $tplH) * $imgH),
+                    (int) ceil(($bw / $tplW) * $imgW),
+                    (int) ceil(($bh / $tplH) * $imgH),
                 ];
             }
         }
@@ -233,9 +236,9 @@ class OcrPageImageController extends Controller
         $maskColor = imagecolorallocate($img, 30, 41, 59);
         foreach ($boxes as $bbox) {
             [$x, $y, $w, $h] = $bbox;
-            if ($w > 0 && $h > 0) {
-                imagefilledrectangle($img, $x, $y, $x + $w, $y + $h, $maskColor);
-            }
+            abort_if($w <= 0 || $h <= 0 || $x < 0 || $y < 0 || $x >= $imgW || $y >= $imgH,
+                503, 'Tọa độ che dữ liệu cá nhân không hợp lệ.');
+            imagefilledrectangle($img, $x, $y, $x + $w, $y + $h, $maskColor);
         }
 
         ob_start();

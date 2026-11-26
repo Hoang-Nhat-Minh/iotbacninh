@@ -8,7 +8,11 @@ use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Services\Ocr\OcrFormStatusService;
 use App\Services\Ocr\OcrPermissionService;
+use App\Services\Ocr\OcrExportService;
+use App\Services\Ocr\OcrServiceException;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class OcrExportController extends Controller
 {
@@ -23,7 +27,6 @@ class OcrExportController extends Controller
 
         $templates = LabelOcrTemplate::query()
             ->orderBy('template_id')
-            ->orderByDesc('synced_at')
             ->orderByDesc('id')
             ->get()
             ->unique('template_id')
@@ -50,7 +53,8 @@ class OcrExportController extends Controller
             ->pluck('total', 'template_id');
 
         $previewForms = (clone $visibleFormsQuery)
-            ->with(['fields' => fn ($q) => $q->take(3)])
+            ->where('status', 'approved')
+            ->with('fields')
             ->latest()
             ->take(3)
             ->get();
@@ -73,8 +77,11 @@ class OcrExportController extends Controller
             ->orderBy('name')
             ->get();
 
+        $formChoices = (clone $visibleFormsQuery)->whereIn('status', ['approved','needs_review'])
+            ->whereDoesntHave('fields', fn ($q) => $q->where('status', '!=', 'approved'))->orderBy('id')->get(['id','code','batch_id']);
+        $batches = \App\Models\Labeling\Ocr\LabelOcrBatch::whereIn('id', $formChoices->pluck('batch_id')->filter())->get(['id','name']);
         return view('labeling.ocr.export', compact(
-            'templates',
+            'templates', 'formChoices', 'batches',
             'approvedCounts',
             'totalFormsCount',
             'eligibleFormsCount',
@@ -82,5 +89,48 @@ class OcrExportController extends Controller
             'knowledgeBases',
             'canViewPii'
         ));
+    }
+
+    public function generate(Request $request, OcrExportService $export)
+    {
+        $data = $request->validate([
+            'scope' => 'required|in:single,selected,batch',
+            'form_ids' => 'required_unless:scope,batch|array',
+            'form_ids.*' => 'required|integer|distinct',
+            'batch_id' => 'required_if:scope,batch|nullable|integer',
+            'formats' => 'required|array|min:1', 'formats.*' => 'in:docx,xlsx,json,md,training,knowledge,knowledge_files|distinct',
+            'template_id' => 'nullable|string|max:64', 'knowledge_base_id' => 'nullable|integer',
+            'without_red' => 'boolean', 'with_marks' => 'boolean',
+        ]);
+        $formats = $data['formats'];
+        $ids = $data['form_ids'] ?? [];
+        abort_if($data['scope'] === 'single' && count($ids) !== 1, 422, 'Chọn đúng một phiếu.');
+        $knowledge = in_array('knowledge', $formats, true);
+        abort_if($knowledge && empty($data['knowledge_base_id']), 422, 'Chọn kho tri thức đích.');
+        try {
+            return DB::transaction(function () use ($request, $export, $data, $formats, $ids, $knowledge) {
+                $query = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $request->user())
+                    ->whereIn('status', $request->boolean('without_red', true) ? ['approved'] : ['approved','needs_review'])->when($data['template_id'] ?? null, fn ($q, $tid) => $q->where('template_id', $tid));
+                if ($request->boolean('without_red', true)) {
+                    $query->whereDoesntHave('marks', fn ($q) => $q->where('color','red')->whereNull('resolved_at'));
+                }
+                $forms = ($data['scope'] === 'batch' ? $query->where('batch_id', $data['batch_id']) : $query->whereIn('id', $ids))
+                    ->orderBy('id')->lockForUpdate()->get();
+                abort_if($forms->isEmpty() || ($data['scope'] !== 'batch' && $forms->count() !== count($ids)), 422, 'Có phiếu chưa đủ điều kiện xuất.');
+                $pii = $this->permissions->canViewPii($request->user());
+                $records = $forms->map(fn ($f) => $export->capture($f, $pii && (bool) array_diff($formats, ['knowledge','knowledge_files']), $request->boolean('with_marks')));
+                $files = $export->files($records, $formats);
+                if ($knowledge) {
+                    $export->publish($records, $data['knowledge_base_id']);
+                }
+                foreach ($forms as $i => $form) {
+                    $form->snapshots()->create(['version' => $records[$i]['version'], 'data' => $records[$i],
+                        'created_by' => $request->user()->id]);
+                }
+                return $files ? $export->download($files) : back()->with('success', 'Đã cập nhật tài liệu và các đoạn tri thức.');
+            });
+        } catch (OcrServiceException $e) {
+            return back()->with('error', $e->getMessage());
+        }
     }
 }

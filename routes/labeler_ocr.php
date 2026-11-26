@@ -47,6 +47,7 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
 
     Route::get('/templates', [OcrTemplateController::class, 'index'])->name('templates.index');
     Route::get('/templates/{template}', [OcrTemplateController::class, 'show'])->name('templates.show');
+    Route::post('/export/generate', [OcrExportController::class, 'generate'])->name('export.generate');
     Route::get('/export', [OcrExportController::class, 'index'])->name('export.index');
 
     Route::middleware('role:admin')->group(function () {

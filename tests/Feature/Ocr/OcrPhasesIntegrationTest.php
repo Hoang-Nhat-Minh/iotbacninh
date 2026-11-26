@@ -41,6 +41,25 @@ class OcrPhasesIntegrationTest extends TestCase
         }
     }
 
+    public function test_publishing_to_knowledge_is_idempotent_and_rolls_back_on_export_failure(): void
+    {
+        $kb = LabelKnowledgeBase::create(['name'=>'Kho','status'=>'active']);
+        $input = ['scope'=>'single','form_ids'=>[$this->form->id],'formats'=>['knowledge'],'knowledge_base_id'=>$kb->id];
+        $this->actingAs($this->admin);
+        $this->post('/labeler/ocr/export/generate', $input)->assertRedirect();
+        $this->post('/labeler/ocr/export/generate', $input)->assertRedirect();
+        $doc = $kb->documents()->sole();
+        $chunk = $doc->chunks()->sole();
+        $this->assertSame('ocr_phieu', $doc->source_type);
+        $this->assertSame('fruit', $chunk->metadata['ma_cau']);
+        $this->assertStringNotContainsString('PII-PRIVATE', $doc->content);
+        $this->assertStringNotContainsString('PII-PRIVATE', $chunk->toJson());
+        Http::fake(['*/export/docx'=>Http::response([], 503)]);
+        $input['formats'] = ['docx','knowledge'];
+        $this->post('/labeler/ocr/export/generate', $input)->assertSessionHas('error');
+        $this->assertSame(2, $this->form->snapshots()->count());
+    }
+
     public function test_history_cross_review_restore_and_private_events(): void
     {
         config(['services.ocr.cross_review'=>true]);
