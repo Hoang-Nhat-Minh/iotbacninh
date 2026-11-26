@@ -23,3 +23,9 @@ Chạy PHPUnit trong container PHP của bộ Docker OCR, với `APP_ENV=testing
 | Phase 5 | 35/35 | 458 |
 
 Từng bộ test chạy từ bản trích riêng của commit tương ứng trên MySQL `iotbacninh_testing`. PHPUnit 10 báo một deprecation. Bài thử hai phiên Brave xác nhận gõ chung, ngắt rồi nối WebSocket và ghi đúng hai người sửa. Bài thử HTTP Python mở lại sáu file Word bằng python-docx, kiểm tra ô tick và ô họ tên danh sách, số sheet Excel và ảnh cắt khớp hai dòng trong JSONL. Bố cục khi in trong Microsoft Word cần được kiểm tra riêng.
+
+## Kiểm tra bản tích hợp local ngày 26/11/2026
+
+Trên nhánh phase 5, Brave đăng nhập thành công qua `/labeler/login`, mở được danh sách phiếu, ảnh mẫu trên canvas, trang xuất và lịch sử đối soát. WebSocket xác thực thành công khi mở phiếu. Bộ test Laravel chạy lại trên DB kiểm thử đạt 35/35 với 458 assertions.
+
+Để kiểm tra bản in, gửi dữ liệu giả qua API xuất Word đang chạy, rồi dùng LibreOffice chuyển cả mẫu gốc và file đã điền sang PDF. Cả sáu file đã điền đều chứa câu trả lời thử và giữ số trang của mẫu gốc khi in bằng cùng phiên bản LibreOffice. Số trang lần lượt là B1 (7), B2 (8), B3 (6), B4 (7), DS5_B3 (2) và DS6_B4 (3). Kết quả này áp dụng cho dữ liệu thử ngắn.
