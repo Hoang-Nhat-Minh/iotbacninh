@@ -12,3 +12,14 @@ Các nhánh kế thừa nhau theo thứ tự dưới đây. Mốc `feature/ocr-p
 ## Môi trường kiểm tra
 
 Chạy PHPUnit trong container PHP của bộ Docker OCR, với `APP_ENV=testing`, `DB_DATABASE=iotbacninh_testing` và đường dẫn cache cấu hình riêng. Bộ test dùng `RefreshDatabase`. Kiểm tra file thật từ thư mục dịch vụ bằng `python test_ocr_exports.py` sau khi cài thư viện trong `Dockerfile.ocr` và đặt `TEMPLATES_DIR` trỏ đến sáu thư mục mẫu. Dữ liệu quét, cache provider, cấu hình bí mật và DB vận hành nằm ngoài Git.
+
+## Kết quả nghiệm thu trên từng nhánh
+
+| Nhánh Laravel | Test OCR đạt | Assertions |
+|---|---:|---:|
+| Phase 2 | 31/31 | 417 |
+| Phase 3 | 32/32 | 429 |
+| Phase 4 | 33/33 | 437 |
+| Phase 5 | 35/35 | 458 |
+
+Từng bộ test chạy từ bản trích riêng của commit tương ứng trên MySQL `iotbacninh_testing`. PHPUnit 10 báo một deprecation. Bài thử hai phiên Brave xác nhận gõ chung, ngắt rồi nối WebSocket và ghi đúng hai người sửa. Bài thử HTTP Python mở lại sáu file Word bằng python-docx, kiểm tra ô tick và ô họ tên danh sách, số sheet Excel và ảnh cắt khớp hai dòng trong JSONL. Bố cục khi in trong Microsoft Word cần được kiểm tra riêng.

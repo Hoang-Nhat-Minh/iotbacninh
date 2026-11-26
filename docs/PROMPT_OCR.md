@@ -17,7 +17,7 @@ Phân hệ nằm trong khu vực **AI Data Labeler** tại `/labeler/ocr`, tích
   - `konva.min.js` (Konva 9.3.16)
   - `quill.js` + `quill.snow.css` (Quill 2.0.3)
   - `split.min.js` (Split.js 1.6.5)
-  - *(Phase 2 mới bổ sung bundle cộng tác Yjs nếu triển khai real-time).*
+  - `yjs.min.js` (Yjs 13.6.27) dùng khi bật cộng tác.
 - **Tách biệt sạch 2 thành phần:**
   - Repo Laravel `/home/iast/Documents/iotbacninh` (nhánh `feature/ocr`): **0 file `.py` hay `.docx`**.
   - Dịch vụ OCR Python độc lập ngoài repo: `/home/iast/Documents/iotbacninh-docker-test/` (`mock-ocr-service.py`, `llamaparse_client.py`, `build-templates.py`, `Dockerfile.ocr`, `docker-compose.yml`, `start-ui.sh`, `run-phase1-tests.sh`).
@@ -208,7 +208,7 @@ Migration hoàn toàn cộng thêm (**additive-only**, không `ALTER`/`DROP` b�
 - `POST /templates/sync` (`templates.sync`) · `POST /templates/parse-docx` (`templates.parse_docx`) · `POST /templates/freeform-default` (`templates.freeform_default`) · `POST /templates` (`templates.store`) · `PUT /templates/{template}` (`templates.update`) · `DELETE /templates/{template}` (`templates.destroy`)
 - `GET /models` (`models.index`) · `GET /models/health` (`models.health`) · `POST /models/verify` (`models.verify`) · `POST /models/toggle-online` (`models.toggle_online`) · `POST /models/defaults` (`models.defaults`) · `POST /models` (`models.store`) · `PUT /models/{model}` (`models.update`) · `DELETE /models/{model}` (`models.destroy`) · `POST /models/{model}/test` (`models.test`)
 
-*(Lộ trình Phase 2–4: `/forms/{form}/history`, `/export/generate`, `/export/knowledge`, `/collab-token/{form}`, `/internal/*`.)*
+**Các route bổ sung:** `GET /forms/{form}/history`, `POST /forms/{form}/restore`, `POST /export/generate` (bao gồm nạp kho), `GET /collab-token/{form}`, `/internal/*`, `PUT /templates/{template}/pages/{page}/boxes`, `POST /templates/{template}/import-markdown`.
 
 ---
 

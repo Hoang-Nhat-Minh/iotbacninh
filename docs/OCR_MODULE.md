@@ -27,6 +27,7 @@ OCR_SERVICE_TIMEOUT=60
 OCR_SERVICE_CONNECT_TIMEOUT=5
 OCR_QUEUE_CONNECTION=database
 OCR_QUEUE_NAME=ocr
+DB_QUEUE_RETRY_AFTER=360
 OCR_ALLOW_ONLINE_MODELS=false
 OCR_LOW_CONF_THRESHOLD=0.8
 ```
@@ -66,7 +67,7 @@ Group=www-data
 Restart=always
 RestartSec=3
 WorkingDirectory=/var/www/smartagriculture.kennatech.vn
-ExecStart=/usr/bin/php artisan queue:work database --queue=ocr --sleep=3 --tries=3 --timeout=60 --max-time=3600
+ExecStart=/usr/bin/php artisan queue:work database --queue=ocr --sleep=3 --tries=3 --timeout=300 --memory=512 --max-time=3600
 
 [Install]
 WantedBy=multi-user.target
@@ -122,11 +123,11 @@ Mọi request từ Laravel gửi tới `ocr_service` đều đính kèm header:
 | `POST /v1/ocr` | JSON hoặc multipart (`image`, `bboxes`, `model_config`, `hints`) | `200 JSON`: `{"results": [{"field_key", "text", "conf", "words": [{"text", "bbox", "conf"}], "latency_ms"}]}` |
 | `POST /v1/models/test` | `multipart/form-data`: `file` (ảnh crop), `model_config` (JSON) | `200 JSON`: `{"text": "...", "conf": 0.92, "words": [...], "latency_ms": 145}` |
 | `POST /v1/export/docx` | JSON `{ "template_id", "forms": [...] }` | Binary `.docx` |
-| `POST /v1/export/xlsx` | JSON `{ "forms_by_template": {...}, "marks": [...] }` | Binary `.xlsx` |
-| `POST /v1/export/training` | JSON `{ "items": [...] }` | Binary `.zip` (crop + `labels.jsonl`) |
+| `POST /v1/export/xlsx` | JSON `{ "forms_by_template": { "b1": [{ "fields": [...], "marks": [...] }] } }` | Binary `.xlsx` |
+| `POST /v1/export/training` | JSON `{ "pages": [{ "image": "<base64>", "items": [{ "id", "value", "bbox_norm" }] }] }` | Binary `.zip` (crop + `labels.jsonl`) |
 
 ### Endpoints nội bộ phía Laravel (Phase 2 — chỉ chấp nhận `127.0.0.1` + token dịch vụ, miễn CSRF)
-- `GET /labeler/ocr/internal/forms/{form}/state` — trả trạng thái hiện tại của các trường để khởi tạo Y.Doc.
+- `GET /labeler/ocr/internal/forms/{form}/state?user_id={user}&field_id={field}` — kiểm tra quyền và trả trạng thái của trường để khởi tạo Y.Doc.
 - `POST /labeler/ocr/internal/field-events` — nhận sự kiện thay đổi đã gom theo người/trường để Laravel lưu giá trị và ghi `label_ocr_field_events`.
 
 ---
