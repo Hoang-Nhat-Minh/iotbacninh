@@ -100,8 +100,8 @@ class OcrWorkspaceController extends Controller
             'needs_assignment' => $p->needs_assignment,
             // Markdown toàn trang chứa cả chữ của trường PII → chỉ trả cho người có quyền xem PII
             'meta' => $canViewPii ? $p->meta : collect(is_array($p->meta) ? $p->meta : [])->except(['markdown'])->all(),
-            'aligned_url' => route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'aligned']),
-            'original_url' => route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'original']),
+            'aligned_url' => ($form->meta['source'] ?? '') === 'markdown' && $template ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'aligned']),
+            'original_url' => ($form->meta['source'] ?? '') === 'markdown' && $template ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'original']),
         ])->values();
 
         $resultsByField = LabelOcrResult::query()

@@ -41,6 +41,27 @@ class OcrPhasesIntegrationTest extends TestCase
         }
     }
 
+    public function test_export_filters_pii_snapshots_and_imports_markdown_into_a_new_form(): void
+    {
+        $input = ['scope'=>'single','form_ids'=>[$this->form->id],'formats'=>['md']];
+        $md = $this->actingAs($this->manager)->post('/labeler/ocr/export/generate', $input)
+            ->assertOk()->assertSee('ocr-field fruit')->assertDontSee('PII-PRIVATE')->getContent();
+        $snapshot = $this->form->snapshots()->sole();
+        $this->assertEquals(1, $snapshot->version);
+        $this->assertCount(1, $snapshot->data['fields']);
+        $this->post('/labeler/ocr/templates/'.$this->template->id.'/import-markdown', [
+            'markdown'=>UploadedFile::fake()->createWithContent('phieu.md', $md),
+        ])->assertRedirect();
+        $imported = LabelOcrForm::latest('id')->firstOrFail();
+        $this->assertNotSame($this->form->id, $imported->id);
+        $this->assertSame("Vải thiều\nngọt", $imported->fields()->where('field_key','fruit')->sole()->value);
+        $this->getJson("/labeler/ocr/forms/{$imported->id}/data")->assertOk()
+            ->assertJsonPath('pages.0.aligned_url', route('labeler.ocr.templates.image', [$this->template,1]));
+        $this->form->update(['status'=>'ready']);
+        $this->postJson('/labeler/ocr/export/generate', $input)->assertUnprocessable();
+        $this->assertSame(1, $this->form->snapshots()->count());
+    }
+
     public function test_publishing_to_knowledge_is_idempotent_and_rolls_back_on_export_failure(): void
     {
         $kb = LabelKnowledgeBase::create(['name'=>'Kho','status'=>'active']);
@@ -77,6 +98,22 @@ class OcrPhasesIntegrationTest extends TestCase
         $this->assertSame('restore', $field->events()->latest('id')->value('action'));
         $this->assertSame('edited', $field->fresh()->status);
         $this->assertSame("Vải thiều\nngọt", $field->fresh()->ocr_text);
+    }
+
+    public function test_layout_preserves_pinned_version_and_rejects_stale_or_invalid_changes(): void
+    {
+        $url = "/labeler/ocr/templates/{$this->template->id}/pages/1/boxes";
+        $payload = ['boxes'=>[['id'=>'fruit','bbox'=>[5,6,70,80]]]];
+        $this->actingAs($this->manager)->putJson($url, $payload)->assertForbidden();
+        $this->actingAs($this->admin)->putJson($url, ['boxes'=>[['id'=>'fruit','bbox'=>[10,0,40000,7]]]])->assertUnprocessable();
+        $this->putJson($url, $payload)->assertOk();
+        $new = LabelOcrTemplate::latest('id')->firstOrFail();
+        $this->assertNotSame($this->template->id, $new->id);
+        $this->assertSame([5,6,70,80], $new->schema['fields'][0]['bbox']);
+        $this->assertSame([10,20,80,60], $this->template->fresh()->schema['fields'][0]['bbox']);
+        $this->assertSame('1.0', $this->form->fresh()->template_version);
+        $this->putJson($url, $payload)->assertConflict();
+        $this->deleteJson('/labeler/ocr/templates/'.$this->template->id)->assertConflict();
     }
 
     public function test_collab_token_and_internal_commits_recheck_permissions_and_revision(): void

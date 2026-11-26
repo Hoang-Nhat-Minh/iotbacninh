@@ -8,9 +8,9 @@ Phân hệ OCR được chia thành 2 thành phần độc lập giao tiếp qua
    - Sở hữu toàn bộ giao diện Blade (`resources/views/labeling/ocr/*`), phân quyền (`auth`, `role:admin,manager`, `label_ocr_pii_viewers`), bảng cơ sở dữ liệu MySQL (`label_ocr_*`), lưu trữ ảnh riêng tư trên disk `ocr` (`storage/app/ocr`), hàng đợi (`database`, queue `ocr`), lịch sử chỉnh sửa, xuất dữ liệu và nạp vào RAG Knowledge Base.
    - Giao tiếp tới dịch vụ Python duy nhất qua `App\Services\Ocr\OcrServiceClient` (header `X-OCR-Token`).
 2. **Python `ocr_service` (repo riêng độc lập)**:
-   - Chạy FastAPI tại `127.0.0.1:9060`, xác thực header `X-OCR-Token`.
-   - Quản lý 6 mẫu phiếu gốc (`b1`, `b2`, `b3`, `b4`, `ds5_b3`, `ds6_b4`), xử lý tiền xử lý/căn chỉnh/trừ mẫu/nhận dạng ô tick, gọi provider OCR (local & online), sinh file `.docx`/`.xlsx`/`.zip` và (Phase 2) chạy WebSocket Yjs `pycrdt-websocket`.
-   - Không truy cập trực tiếp các bảng nghiệp vụ MySQL của Laravel (ngoại lệ duy nhất ở Phase 2 là ghi `label_ocr_ydoc_updates`).
+   - Chạy HTTP server nội bộ tại `127.0.0.1:9060`, xác thực header `X-OCR-Token`.
+   - Quản lý 6 mẫu phiếu gốc (`b1`, `b2`, `b3`, `b4`, `ds5_b3`, `ds6_b4`), xử lý tiền xử lý/căn chỉnh/trừ mẫu/nhận dạng ô tick, gọi provider OCR (local & online), sinh file `.docx`/`.xlsx`/`.zip` và (Phase 2) chạy WebSocket riêng dùng `pycrdt` và `websockets`.
+   - Không truy cập trực tiếp các bảng nghiệp vụ MySQL của Laravel.
 
 ---
 
@@ -83,7 +83,7 @@ User=www-data
 Group=www-data
 WorkingDirectory=/opt/ocr_service
 Environment="OCR_SERVICE_TOKEN=<cung-token-voi-laravel>"
-ExecStart=/opt/ocr_service/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 9060
+ExecStart=/opt/ocr_service/.venv/bin/python /opt/ocr_service/mock-ocr-service.py
 Restart=always
 RestartSec=3
 
@@ -94,7 +94,7 @@ WantedBy=multi-user.target
 ### C. Đoạn cấu hình Nginx (bao gồm proxy WebSocket Phase 2)
 ```nginx
 location /labeler/ocr/ws/ {
-    proxy_pass http://127.0.0.1:9060/ws/;
+    proxy_pass http://127.0.0.1:9061/ws/;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
@@ -162,3 +162,12 @@ Mọi mẫu phiếu (`b1`, `b2`, `b3`, `b4`, `ds5_b3`, `ds6_b4`) được trích
   - Phần tổng kết & ký: `tong_cong`, `tong_so_nguoi`, `tong_so_tien`, `tong_so_tien_bang_chu`, `dia_danh`, `ngay_lap`, `ky_nguoi_lap`, `ky_chu_nhiem`, `ky_thu_truong`.
 
 Repo dịch vụ Python `ocr_service` thực tế cần dùng cùng thuật toán trích mẫu và quy ước `field_key` như bộ sinh mẫu `build-templates.py` để khớp hoàn toàn với schema giao diện Laravel.
+
+## Vận hành phase 2–5
+
+Xem kế hoạch, thứ tự nhánh và tiêu chí nghiệm thu trong [OCR_PHASE_PLAN.md](OCR_PHASE_PLAN.md).
+
+- **Cộng tác.** Máy chủ HTTP OCR dùng cổng 9060. Tiến trình riêng `python ocr_collab.py` nghe loopback cổng 9061. Đặt `OCR_SERVICE_TOKEN` giống bên Laravel và `OCR_INTERNAL_URL` tới HTTP Laravel trên loopback, kết thúc bằng `/labeler/ocr/internal`. Docker dùng chung network namespace của app để callback thật sự đến từ loopback. Trên HTTPS, đặt `OCR_COLLAB_URL=/labeler/ocr/ws/` và dùng đoạn proxy ở trên. Mỗi tab lấy token mới sau khi kết nối lại. Các chỉnh sửa chưa gửi được giữ trong tab đang mở.
+- **Lịch sử.** Mở **Lịch sử** từ phiếu. Đặt `OCR_CROSS_REVIEW=true` để yêu cầu người khác duyệt trường vừa sửa. Khi khôi phục, trường quay lại trạng thái đã sửa.
+- **Xuất.** Chọn phiếu hoặc đợt và định dạng tại `/labeler/ocr/export`. Bản chụp được tạo khi xuất thành công. Training cần ảnh quét và tọa độ đủ để ghép ảnh với nhãn. Kho tri thức dùng các câu trả lời B1–B4 đã lọc thông tin cá nhân. Word sử dụng file gốc nếu thư mục mẫu có `source/*.docx`; mẫu tùy biến thiếu file gốc dùng bố cục văn bản.
+- **Mẫu.** Trong trang chi tiết, admin chọn trường và kéo khung hoặc thay ảnh mẫu trắng PNG. Lưu khung tạo phiên bản mới. Markdown xuất từ hệ thống mang mã trường trong comment `ocr-field` và giá trị ở dòng trích dẫn. Chọn đúng phiên bản mẫu khi nhập lại. Các trường chưa có giá trị nhập chờ đối soát.

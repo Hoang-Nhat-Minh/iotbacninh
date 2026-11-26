@@ -46,39 +46,28 @@
                             </a>
                         @endfor
                     </div>
-                    <span class="small text-muted">Chế độ chỉ xem (Phase 0)</span>
                 </div>
-
-                <div class="ocr-paper-preview">
-                    @forelse ($pageFields as $field)
-                        @php
-                            $isSelected = $selectedField && $selectedField['id'] === $field['id'];
-                            $isCheckbox = str_contains((string) $field['type'], 'checkbox');
-                        @endphp
-                        <a href="{{ route('labeler.ocr.templates.show', ['template' => $template->id, 'page' => $pageNo, 'field' => $field['id']]) }}"
-                            class="ocr-field-box {{ $isSelected ? 'is-selected' : '' }} {{ $isCheckbox ? 'is-checkbox' : '' }}">
-                            <span class="ocr-field-tag">
-                                {{ $field['id'] }}{{ $isSelected ? ' · đang chọn' : '' }}
-                            </span>
-                            @if ($field['question'] !== '')
-                                <div class="fw-bold small">{{ $field['question'] }}</div>
-                            @endif
-                            <div class="small text-muted">
-                                {{ $field['label'] !== '' ? $field['label'] : 'Vùng điền dữ liệu (' . $field['type'] . ')' }}
-                            </div>
-                        </a>
-                    @empty
-                        <div class="text-center py-5 text-muted">
-                            <i class="bi bi-file-earmark-ruled fs-2 d-block mb-2 opacity-50"></i>
-                            <div class="fw-semibold text-dark">Chưa có khung trường cho trang {{ $pageNo }}</div>
-                            <div class="small">Khi dịch vụ OCR trả về đầy đủ danh sách trường trong <code>schema</code>, các khung sẽ hiển thị ở đây.</div>
-                        </div>
-                    @endforelse
-
-                    <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top small text-muted">
-                        <span class="ocr-anchor-chip">mốc căn chỉnh</span>
-                        <span class="fst-italic">{{ strtoupper($template->template_id) }} - Trang {{ $pageNo }}</span>
-                    </div>
+                @php
+                    $layoutFields = collect($template->schema['fields'] ?? [])->filter(fn ($f) => ($f['page'] ?? 1) == $pageNo)->values();
+                @endphp
+                <div id="ocr-layout-editor" class="w-100" style="max-width:640px"
+                     data-image="{{ route('labeler.ocr.templates.image', [$template, $pageNo]) }}"
+                     data-width="{{ $template->schema['page_size_px'][0] ?? 1654 }}"
+                     data-height="{{ $template->schema['page_size_px'][1] ?? 2339 }}"
+                     data-save="{{ auth()->user()->isAdmin() ? route('labeler.ocr.templates.boxes', [$template, $pageNo]) : '' }}"
+                     data-csrf="{{ csrf_token() }}">
+                    <label class="form-label" for="ocr-layout-field">Trường trên ảnh mẫu</label>
+                    <select id="ocr-layout-field" class="form-select mb-2">
+                        @foreach ($layoutFields as $f)
+                            <option value="{{ $f['id'] }}" data-box="{{ json_encode($f['bbox'] ?? null) }}" @selected(request('field') === $f['id'])>{{ $f['id'] }} · {{ $f['label'] ?? '' }}</option>
+                        @endforeach
+                    </select>
+                    <canvas class="w-100 border bg-white" style="touch-action:none" aria-label="Vị trí trường trên ảnh mẫu"></canvas>
+                    @if (auth()->user()->isAdmin())
+                        <p class="small">Kéo trên ảnh để vẽ khung. Kéo trong khung để di chuyển hoặc kéo góc dưới phải để đổi kích thước.</p>
+                        <button id="ocr-layout-save" class="btn btn-primary" disabled>Lưu phiên bản mẫu mới</button>
+                    @endif
+                    <span role="status" class="small"></span>
                 </div>
             </div>
 
@@ -136,6 +125,21 @@
                     </div>
                 </div>
 
+                @if (auth()->user()->isAdmin())
+                    <form method="post" class="p-4" enctype="multipart/form-data" action="{{ route('labeler.ocr.templates.reference', [$template,$pageNo]) }}">
+                        @csrf
+                        <label>Ảnh mẫu trắng của trang {{ $pageNo }} (PNG)
+                            <input class="form-control" type="file" name="image" accept="image/png" required>
+                        </label>
+                        <button class="btn btn-outline-primary mt-2">Tạo phiên bản dùng ảnh này</button>
+                    </form>
+                @endif
+                <form class="p-4" method="post" enctype="multipart/form-data" action="{{ route('labeler.ocr.templates.markdown', $template) }}">
+                    @csrf
+                    <label for="ocr-markdown-file">Nhập phiếu từ Markdown đã xuất</label>
+                    <input type="file" class="form-control my-2" id="ocr-markdown-file" name="markdown" accept=".md,text/markdown" required>
+                    <button class="btn btn-outline-primary">Tạo phiếu để đối soát</button>
+                </form>
                 <div class="p-4 mt-auto">
                     <div class="ocr-code-preview">{{ $markdownPreview }}</div>
                 </div>
@@ -143,3 +147,7 @@
         </div>
     </div>
 @endsection
+
+@push('scripts')
+    <script src="{{ asset('js/ocr/template-layout.js') }}"></script>
+@endpush

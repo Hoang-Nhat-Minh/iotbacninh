@@ -198,13 +198,13 @@ class OcrTemplateController extends Controller
             'fields' => $fields,
         ]);
 
-        $template->update([
+        $template = app(\App\Services\Ocr\OcrTemplateVersionService::class)->save($template, [
             'kind' => (string) $validated['kind'],
             'title' => $title,
             'audience' => $audience,
             'pages' => (int) $validated['pages'],
             'schema' => $newSchema,
-        ]);
+        ], false);
 
         $defaultModelId = isset($validated['default_model_id']) && is_numeric($validated['default_model_id'])
             ? (int) $validated['default_model_id']
@@ -227,6 +227,7 @@ class OcrTemplateController extends Controller
     public function destroy(Request $request, LabelOcrTemplate $template)
     {
         $tid = $template->template_id;
+        abort_if($template->forms()->where('template_version', $template->version)->exists(), 409, 'Phiếu hiện có đang dùng phiên bản mẫu này.');
         $template->delete();
 
         if (! LabelOcrTemplate::query()->where('template_id', $tid)->exists()) {
@@ -287,7 +288,7 @@ class OcrTemplateController extends Controller
      */
     private function normalizeFields(array $rawFields, int $maxPages, array $existingById = []): array
     {
-        $allowedTypes = ['text_line', 'text_block', 'number', 'percent', 'money', 'phone', 'checkbox_group', 'checkbox_other', 'checkbox_matrix', 'signature', 'table'];
+        $allowedTypes = ['text_line', 'text_block', 'number', 'percent', 'money', 'phone', 'form_code', 'date', 'checkbox_group', 'checkbox_other', 'checkbox_matrix', 'signature', 'table'];
         $out = [];
         $usedIds = [];
 

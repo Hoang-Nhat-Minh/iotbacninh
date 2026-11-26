@@ -37,7 +37,6 @@ class OcrFormController extends Controller
 
         $templates = LabelOcrTemplate::query()
             ->orderBy('template_id')
-            ->orderByDesc('synced_at')
             ->orderByDesc('id')
             ->get()
             ->unique('template_id')

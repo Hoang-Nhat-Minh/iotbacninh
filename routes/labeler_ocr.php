@@ -8,6 +8,7 @@ use App\Http\Controllers\Labeling\Ocr\OcrMarkController;
 use App\Http\Controllers\Labeling\Ocr\OcrModelController;
 use App\Http\Controllers\Labeling\Ocr\OcrPageImageController;
 use App\Http\Controllers\Labeling\Ocr\OcrTemplateController;
+use App\Http\Controllers\Labeling\Ocr\OcrTemplateLayoutController;
 use App\Http\Controllers\Labeling\Ocr\OcrWorkspaceController;
 use Illuminate\Support\Facades\Route;
 
@@ -46,11 +47,15 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
     Route::post('/marks/{mark}/comments', [OcrMarkController::class, 'storeComment'])->name('marks.comments.store');
 
     Route::get('/templates', [OcrTemplateController::class, 'index'])->name('templates.index');
+    Route::get('/templates/{template}/pages/{page}/image', [OcrTemplateLayoutController::class, 'image'])->name('templates.image');
+    Route::post('/templates/{template}/import-markdown', [OcrTemplateLayoutController::class, 'import'])->name('templates.markdown');
     Route::get('/templates/{template}', [OcrTemplateController::class, 'show'])->name('templates.show');
     Route::post('/export/generate', [OcrExportController::class, 'generate'])->name('export.generate');
     Route::get('/export', [OcrExportController::class, 'index'])->name('export.index');
 
     Route::middleware('role:admin')->group(function () {
+        Route::post('/templates/{template}/pages/{page}/reference', [OcrTemplateLayoutController::class, 'reference'])->name('templates.reference');
+        Route::put('/templates/{template}/pages/{page}/boxes', [OcrTemplateLayoutController::class, 'save'])->name('templates.boxes');
         Route::post('/templates/sync', [OcrTemplateController::class, 'sync'])->name('templates.sync');
         Route::post('/templates/parse-docx', [OcrTemplateController::class, 'parseDocx'])->name('templates.parse_docx');
         Route::post('/templates/freeform-default', [OcrTemplateController::class, 'saveFreeformDefault'])->name('templates.freeform_default');

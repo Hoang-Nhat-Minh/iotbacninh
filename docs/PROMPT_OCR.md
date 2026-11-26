@@ -2,7 +2,7 @@
 
 > **Trạng thái hiện tại (cập nhật theo nhánh `feature/ocr`, base `main` @ `6ebe241`):**
 > - **Đã hoàn thành & kiểm thử xanh (`30/30` PHPUnit test, `404` assertions trên DB tách biệt `iotbacninh_testing` + kiểm tra bảo mật Python):** Phase 0, Phase 1, Phase 1B, Quản lý loại phiếu tuỳ biến & nhập `.docx` bằng XML thuần, Chế độ OCR tự do (`freeform`), Tiến độ realtime & mặc định upload, Khoanh vùng OCR trực tiếp trên ảnh (`Quét vùng` → `OCR vùng này`), và Gia cố bảo mật toàn diện (Auth/RBAC, IDOR, SSRF, Zip-bomb/XXE, XSS, Fail-closed PII).
-> - **Lộ trình tiếp theo (chưa triển khai):** Phase 2 (Cộng tác real-time Yjs/WebSocket), Phase 3 (Giao diện lịch sử & khôi phục phiên bản), Phase 4 (API sinh file `.docx`/`.xlsx`/`.md`/`.json`/training & đẩy RAG Knowledge Base), Phase 5 (Trình kéo thả khung `bbox` trực quan trên ảnh mẫu).
+> - **Các nhánh tiếp theo (xem `docs/OCR_PHASE_PLAN.md`):** Phase 2 (Cộng tác real-time Yjs/WebSocket), Phase 3 (Giao diện lịch sử & khôi phục phiên bản), Phase 4 (API sinh file `.docx`/`.xlsx`/`.md`/`.json`/training & đẩy RAG Knowledge Base), Phase 5 (Trình kéo thả khung `bbox` trực quan trên ảnh mẫu).
 
 Phân hệ nằm trong khu vực **AI Data Labeler** tại `/labeler/ocr`, tích hợp vào hệ thống Laravel `iotbacninh` và giao tiếp HTTP nội bộ với dịch vụ OCR Python độc lập.
 
@@ -85,11 +85,11 @@ Trình duyệt ──► Nginx / Web server ──► Laravel 10 (iotbacninh)
   - `POST /v1/models/test`: chạy OCR thử trên 1 ảnh crop/mẫu.
   - `POST /v1/ocr`: OCR lại theo trang, trường hoặc vùng khoanh tay (`crop_mode: manual_region`).
   - `POST /v1/process`: xử lý trọn gói ảnh/PDF (nhận inline `template_schema` hoặc `freeform`), trả ảnh `aligned_png_b64` nén JPEG q=86, `bbox_norm`, `words`, `field_bboxes`, `usage`.
-- **API dự kiến Phase 4 (chưa triển khai trong `mock-ocr-service.py`):** `POST /v1/export/docx`, `POST /v1/export/xlsx`, `POST /v1/export/training`.
+- **API xuất file Phase 4:** `POST /v1/export/docx`, `POST /v1/export/xlsx`, `POST /v1/export/training`.
 
-### 2.3 Cộng tác thời gian thực *(Lộ trình Phase 2 — chưa triển khai)*
-- Migration đã tạo sẵn bảng `label_ocr_ydoc_updates(form_id, seq, update LONGBLOB, created_at)` để phục vụ mở rộng WebSocket/Yjs sau này nếu cần.
-- Hiện tại nhiều người dùng chỉnh sửa qua cơ chế lưu tự động AJAX (`POST /labeler/ocr/forms/{form}/fields/{field}`) và ghi sự kiện từng thao tác vào `label_ocr_field_events`.
+### 2.3 Cộng tác thời gian thực (Phase 2)
+- Dịch vụ `ocr_collab.py` gộp Yjs theo trường qua WebSocket. Laravel xác thực người dùng, kiểm tra phiên bản và lưu trạng thái vào `label_ocr_ydoc_updates`.
+- Khi không cấu hình WebSocket, người dùng chỉnh sửa qua cơ chế lưu tự động AJAX (`POST /labeler/ocr/forms/{form}/fields/{field}`) và ghi sự kiện từng thao tác vào `label_ocr_field_events`.
 
 ---
 
@@ -162,7 +162,7 @@ Trình duyệt ──► Nginx / Web server ──► Laravel 10 (iotbacninh)
 - **Quản lý mô hình (`/labeler/ocr/models`):** Chỉ admin; health check, verify 0 credit, test trên ảnh mẫu, CRUD mô hình, bật/tắt Online, bảng mặc định theo mẫu.
 - **Xem trước xuất dữ liệu (`/labeler/ocr/export`):** Thống kê phiếu đủ điều kiện, giao diện chọn phạm vi/định dạng/Kho tri thức, xem trước có che PII.
 
-### 5.6–5.9 Phần thuộc lộ trình Phase 2–5 (chưa triển khai hoặc mới xong nền DB/UI)
+### 5.6–5.9 Các chức năng Phase 2–5
 - **Phase 2:** Cộng tác nhiều người real-time Yjs/WebSocket.
 - **Phase 3:** Giao diện xem lịch sử dòng thời gian & khôi phục phiên bản cũ (hiện DB `label_ocr_field_events` đã ghi đầy đủ mọi thao tác `ocr`/`edit`/`review`).
 - **Phase 4:** Endpoint xuất file `.docx`, `.xlsx`, `.md`, `.json`, dataset training `.zip` và đẩy trực tiếp vào `/labeler/knowledge` (bỏ qua mọi trường `pii: true` và không xuất DS5/DS6 vào tri thức chatbot).
@@ -218,7 +218,7 @@ Migration hoàn toàn cộng thêm (**additive-only**, không `ALTER`/`DROP` b�
 - ✅ **Phase 1 – Pipeline + đối soát 1 người + tiến độ realtime + quét vùng + mẫu tuỳ biến + freeform:** Hoàn thành (`OcrPhase1IntegrationTest` xanh).
 - ✅ **Phase 1B – 3 provider OCR chuẩn (Local OpenAI, OpenAI-compatible/Gemini, LlamaParse cache 0 credit) + verify/test/so sánh:** Hoàn thành (`OcrPhase1BModelsTest` xanh).
 - ✅ **Security Hardening – Rà soát & kiểm thử hồi quy bảo mật:** Hoàn thành (**`30/30` PHPUnit test, `404` assertions** trên DB cô lập `iotbacninh_testing` qua `/home/iast/Documents/iotbacninh-docker-test/run-phase1-tests.sh` + `py_compile` + unit test SSRF/zip-bomb/DOCTYPE phía Python).
-- ⏳ **Phase 2 / 3 / 4 / 5:** Real-time Yjs, UI lịch sử/khôi phục, API xuất file & đẩy RAG Knowledge Base, trình vẽ `bbox` trên ảnh mẫu.
+- **Phase 2 / 3 / 4 / 5 đã có nhánh triển khai và test hồi quy:** Real-time Yjs, UI lịch sử/khôi phục, API xuất file & đẩy RAG Knowledge Base, trình vẽ `bbox` trên ảnh mẫu.
 
 ---
 

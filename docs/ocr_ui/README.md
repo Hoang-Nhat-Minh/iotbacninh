@@ -15,9 +15,9 @@ Mỗi màn hình có 2 file: `.html` (mã nguồn tĩnh `1440×960`, mở bằng
 | `03_doi_soat` | **Màn hình đối soát chính** (Konva + Quill + Split.js + OCR lại + so sánh model) | `/labeler/ocr/forms/{form}` | Đã triển khai |
 | `04_lien_ket_2_chieu` | Liên kết 2 chiều `bbox_norm` & `Quét vùng` → `OCR vùng này` | `/labeler/ocr/forms/{form}` | Đã triển khai |
 | `05_highlight_danh_dau` | Thanh chọn màu nổi (4 màu + OCR vùng khoanh), bình luận, bản đồ dấu | `/labeler/ocr/forms/{form}` | Đã triển khai |
-| `06_lam_viec_nhom` | Cộng tác nhiều người thời gian thực (Yjs / WebSocket) | – | Lộ trình Phase 2 (chưa triển khai) |
-| `07_lich_su` | Dòng thời gian chỉnh sửa & bản chụp snapshot | – | Lộ trình Phase 3 (DB `label_ocr_field_events` đã ghi) |
-| `08_xuat_file` | Xuất dữ liệu đa định dạng & đẩy RAG Knowledge Base | `/labeler/ocr/export` | Đã có trang xem trước PII-safe; API xuất thuộc Phase 4 |
+| `06_lam_viec_nhom` | Cộng tác nhiều người thời gian thực (Yjs / WebSocket) | – | Đã tích hợp trên workspace |
+| `07_lich_su` | Dòng thời gian chỉnh sửa & bản chụp snapshot | – | Đã có lịch sử và khôi phục |
+| `08_xuat_file` | Xuất dữ liệu đa định dạng & đẩy RAG Knowledge Base | `/labeler/ocr/export` | Đã có API xuất và nạp tri thức |
 | `09_kien_truc` | Sơ đồ kiến trúc Laravel 10 + MySQL 8 + Python OCR service (`127.0.0.1:9060`) | – | Kiến trúc hiện tại |
 
 **Các màn hình đã triển khai bổ sung (chưa có cảnh mockup riêng):**
