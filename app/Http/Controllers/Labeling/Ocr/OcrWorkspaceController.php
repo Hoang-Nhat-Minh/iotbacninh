@@ -115,7 +115,7 @@ class OcrWorkspaceController extends Controller
             ->with([
                 'ocrModel:id,name,kind,provider',
                 'reviewer:id,name',
-                'events' => fn ($q) => $q->whereIn('action', ['edit', 'review', 'restore'])->select('id', 'field_id', 'action'),
+                'events' => fn ($q) => $q->whereIn('action', ['edit', 'review', 'restore'])->latest('id')->select('id', 'field_id', 'user_id', 'action'),
             ])
             ->orderBy('page_no')
             ->orderBy('id')
@@ -200,6 +200,7 @@ class OcrWorkspaceController extends Controller
                     'rows' => $def['rows'] ?? null,
                     'pii' => $isPii,
                     'pii_masked' => $masked,
+                    'review_blocked' => config('services.ocr.cross_review') && (int) $field->events->whereIn('action', ['edit', 'restore'])->first()?->user_id === Auth::id(),
                     'value' => $masked ? '[Đã ẩn dữ liệu cá nhân]' : $field->value,
                     'value_delta' => $masked ? null : $field->value_delta,
                     'ocr_text' => $masked ? null : $field->ocr_text,
@@ -326,71 +327,81 @@ class OcrWorkspaceController extends Controller
             'ink_ratios' => 'nullable|array|max:200',
         ]);
 
-        $newValue = array_key_exists('value', $validated)
-            ? UnicodeNormalizer::nfc($validated['value'])
-            : $field->value;
+        return DB::transaction(function () use ($validated, $field, $form, $template, $user) {
+            $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
+            $field = $form->fields()->lockForUpdate()->findOrFail($field->id);
+            $newValue = array_key_exists('value', $validated)
+                ? UnicodeNormalizer::nfc($validated['value'])
+                : $field->value;
 
-        $newStatus = $validated['status'] ?? ($newValue !== $field->value ? 'edited' : $field->status);
-        $oldValue = $field->value;
-        $oldStatus = $field->status;
-
-        $changed = $newValue !== $oldValue
-            || $newStatus !== $oldStatus
-            || array_key_exists('value_delta', $validated)
-            || array_key_exists('ink_ratios', $validated);
-
-        if ($changed) {
-            $action = ($newStatus === 'approved' && $oldStatus !== 'approved') ? 'review' : 'edit';
-
-            $field->value = $newValue;
-            if (array_key_exists('value_delta', $validated)) {
-                $field->value_delta = $validated['value_delta'];
-            }
-            if (array_key_exists('ink_ratios', $validated)) {
-                $field->ink_ratios = $validated['ink_ratios'];
-            }
-            $field->status = $newStatus;
-
+            $newStatus = $validated['status'] ?? ($newValue !== $field->value ? 'edited' : $field->status);
             if ($newStatus === 'approved') {
-                $field->reviewed_by = $user?->id;
-                $field->reviewed_at = now();
-            } elseif ($oldStatus === 'approved' && $newStatus !== 'approved') {
-                $field->reviewed_by = null;
-                $field->reviewed_at = null;
+                $this->statusService->assertReviewer($field, $user->id, $newValue !== $field->value);
+            }
+            $oldValue = $field->value;
+            $oldStatus = $field->status;
+
+            $changed = $newValue !== $oldValue
+                || $newStatus !== $oldStatus
+                || (array_key_exists('value_delta', $validated) && $validated['value_delta'] !== $field->value_delta)
+                || (array_key_exists('ink_ratios', $validated) && $validated['ink_ratios'] !== $field->ink_ratios);
+
+            if ($changed) {
+                $action = ($newStatus === 'approved' && $oldStatus !== 'approved') ? 'review' : 'edit';
+
+                if ($oldValue !== $newValue) {
+                    $field->value_delta = null;
+                }
+                $field->value = $newValue;
+                if (array_key_exists('value_delta', $validated)) {
+                    $field->value_delta = $validated['value_delta'];
+                }
+                if (array_key_exists('ink_ratios', $validated)) {
+                    $field->ink_ratios = $validated['ink_ratios'];
+                }
+                $field->status = $newStatus;
+
+                if ($newStatus === 'approved') {
+                    $field->reviewed_by = $user?->id;
+                    $field->reviewed_at = now();
+                } elseif ($oldStatus === 'approved' && $newStatus !== 'approved') {
+                    $field->reviewed_by = null;
+                    $field->reviewed_at = null;
+                }
+
+                $field->save();
+
+                LabelOcrFieldEvent::create([
+                    'field_id' => $field->id,
+                    'user_id' => $user?->id,
+                    'action' => $action,
+                    'old_value' => $oldValue,
+                    'new_value' => $newValue,
+                    'meta' => [
+                        'old_status' => $oldStatus,
+                        'new_status' => $newStatus,
+                    ],
+                ]);
             }
 
-            $field->save();
+            $formStatus = $this->statusService->refreshFormStatus($form);
+            $def = $this->statusService->findFieldDefinition($template, $field->field_key);
 
-            LabelOcrFieldEvent::create([
-                'field_id' => $field->id,
-                'user_id' => $user?->id,
-                'action' => $action,
-                'old_value' => $oldValue,
-                'new_value' => $newValue,
-                'meta' => [
-                    'old_status' => $oldStatus,
-                    'new_status' => $newStatus,
+            return response()->json([
+                'success' => true,
+                'form_status' => $formStatus,
+                'field' => [
+                    'id' => $field->id,
+                    'value' => $field->value,
+                    'value_delta' => $field->value_delta,
+                    'ink_ratios' => $field->ink_ratios,
+                    'status' => $field->status,
+                    'post_check_warning' => $this->statusService->validatePostOcrField($def, $field->value),
+                    'reviewer' => $field->reviewer?->only(['id', 'name']),
+                    'reviewed_at' => $field->reviewed_at?->toIso8601String(),
                 ],
             ]);
-        }
-
-        $formStatus = $this->statusService->refreshFormStatus($form);
-        $def = $this->statusService->findFieldDefinition($template, $field->field_key);
-
-        return response()->json([
-            'success' => true,
-            'form_status' => $formStatus,
-            'field' => [
-                'id' => $field->id,
-                'value' => $field->value,
-                'value_delta' => $field->value_delta,
-                'ink_ratios' => $field->ink_ratios,
-                'status' => $field->status,
-                'post_check_warning' => $this->statusService->validatePostOcrField($def, $field->value),
-                'reviewer' => $field->reviewer?->only(['id', 'name']),
-                'reviewed_at' => $field->reviewed_at?->toIso8601String(),
-            ],
-        ]);
+        });
     }
 
     public function approvePage(Request $request, LabelOcrForm $form, int $pageNo): JsonResponse
@@ -403,14 +414,10 @@ class OcrWorkspaceController extends Controller
         }
 
         $template = $this->statusService->getTemplateForForm($form);
-        $fields = LabelOcrField::query()
-            ->where('form_id', $form->id)
-            ->where('page_no', $pageNo)
-            ->get();
-
         $approvedCount = 0;
-
-        DB::transaction(function () use ($fields, $template, $form, $canViewPii, $user, &$approvedCount): void {
+        $formStatus = DB::transaction(function () use ($template, $form, $pageNo, $canViewPii, $user, &$approvedCount) {
+            $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
+            $fields = $form->fields()->where('page_no', $pageNo)->lockForUpdate()->get();
             foreach ($fields as $field) {
                 if (! $canViewPii && $this->statusService->isFieldPii($template, $field->field_key, $form->template_id)) {
                     continue;
@@ -419,6 +426,7 @@ class OcrWorkspaceController extends Controller
                     continue;
                 }
 
+                $this->statusService->assertReviewer($field, $user->id);
                 $oldStatus = $field->status;
                 $field->status = 'approved';
                 $field->reviewed_by = $user?->id;
@@ -438,9 +446,8 @@ class OcrWorkspaceController extends Controller
                 ]);
                 $approvedCount++;
             }
+            return $this->statusService->refreshFormStatus($form);
         });
-
-        $formStatus = $this->statusService->refreshFormStatus($form);
 
         return response()->json([
             'success' => true,
@@ -610,7 +617,7 @@ class OcrWorkspaceController extends Controller
         $template = $this->statusService->getTemplateForForm($form);
 
         $fieldsQuery = $form->fields()->with([
-            'events' => fn ($q) => $q->whereIn('action', ['edit', 'review', 'restore'])->select('id', 'field_id', 'action'),
+            'events' => fn ($q) => $q->whereIn('action', ['edit', 'review', 'restore'])->latest('id')->select('id', 'field_id', 'user_id', 'action'),
         ]);
         if ($validated['scope'] === 'page') {
             $fieldsQuery->where('page_no', (int) ($validated['page_no'] ?? 1));
@@ -740,7 +747,7 @@ class OcrWorkspaceController extends Controller
         $newValue = UnicodeNormalizer::nfc((string) ($result->text ?? ''));
 
         $field->value = $newValue;
-        $field->ocr_text = $newValue;
+        $field->value_delta = null;
         $field->ocr_conf = $result->conf;
         $field->words = $result->words;
         if ($result->job?->model_id) {
@@ -942,7 +949,7 @@ class OcrWorkspaceController extends Controller
 
                         $oldVal = $field->value;
                         $field->value = $newText;
-                        $field->ocr_text = $newText;
+                        $field->value_delta = null;
                         $field->ocr_conf = $newConf;
                         $field->words = $newWords;
                         if (is_array($resData['ink_ratios'] ?? null)) {
@@ -976,7 +983,7 @@ class OcrWorkspaceController extends Controller
                     if (! $hasHumanEdit) {
                         $oldVal = $field->value;
                         $field->value = $newText;
-                        $field->ocr_text = $newText;
+                        $field->value_delta = null;
                         $field->ocr_conf = $newConf;
                         $field->words = $newWords;
                         if (is_array($resData['ink_ratios'] ?? null)) {

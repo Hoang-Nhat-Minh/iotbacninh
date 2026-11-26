@@ -60,7 +60,6 @@ class OcrFormStatusService
             ->first()
             ?? LabelOcrTemplate::query()
                 ->where('template_id', $form->template_id)
-                ->orderByDesc('synced_at')
                 ->orderByDesc('id')
                 ->first();
     }
@@ -236,6 +235,17 @@ class OcrFormStatusService
         return str_contains($lower, 'ho_ten')
             || str_contains($lower, 'so_dien_thoai')
             || str_contains($lower, 'ky_');
+    }
+
+    public function assertReviewer(LabelOcrField $field, int $userId, bool $changesValue = false): void
+    {
+        if (! config('services.ocr.cross_review')) {
+            return;
+        }
+
+        $lastEditor = $field->events()->whereIn('action', ['edit', 'restore'])
+            ->latest('id')->value('user_id');
+        abort_if($changesValue || (int) $lastEditor === $userId, 409, 'Cần một người khác duyệt trường vừa sửa.');
     }
 
     public function validatePostOcrField(?array $fieldDef, ?string $text): ?string

@@ -45,6 +45,7 @@
                     {{ __('ocr.form_statuses.' . $form->status, [], 'vi') }}
                 </span>
 
+                <a class="btn btn-outline-secondary" href="{{ route('labeler.ocr.forms.history', $form) }}">Lịch sử</a>
                 <span id="ocr-presence" class="small"></span>
                 <span id="ocr-ws-save-indicator" class="small text-muted px-2">Sẵn sàng</span>
 

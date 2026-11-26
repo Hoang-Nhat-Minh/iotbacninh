@@ -41,6 +41,25 @@ class OcrPhasesIntegrationTest extends TestCase
         }
     }
 
+    public function test_history_cross_review_restore_and_private_events(): void
+    {
+        config(['services.ocr.cross_review'=>true]);
+        $field = $this->form->fields()->where('field_key','fruit')->firstOrFail();
+        $base = '/labeler/ocr/forms/'.$this->form->id;
+        $this->actingAs($this->manager)->postJson("$base/fields/$field->id", ['value'=>'Mới','status'=>'edited'])->assertOk();
+        $this->postJson("$base/fields/$field->id", ['status'=>'approved'])->assertConflict();
+        $this->postJson("$base/pages/1/approve")->assertConflict();
+        $this->actingAs($this->admin)->postJson("$base/pages/1/approve")->assertOk();
+        $event = $field->events()->firstOrFail();
+        $private = $this->form->fields()->where('field_key','contact')->first()->events()->create(['action'=>'ocr','new_value'=>'PII-PRIVATE']);
+        $this->actingAs($this->manager)->get("$base/history")->assertOk()->assertSee('Mới')->assertDontSee('PII-PRIVATE');
+        $this->postJson("$base/restore", ['event_id'=>$private->id])->assertNotFound();
+        $this->post("$base/restore", ['event_id'=>$event->id])->assertRedirect();
+        $this->assertSame('restore', $field->events()->latest('id')->value('action'));
+        $this->assertSame('edited', $field->fresh()->status);
+        $this->assertSame("Vải thiều\nngọt", $field->fresh()->ocr_text);
+    }
+
     public function test_collab_token_and_internal_commits_recheck_permissions_and_revision(): void
     {
         config(['services.ocr.token'=>'ocr-test-internal','services.ocr.collab_url'=>'/labeler/ocr/ws/']);

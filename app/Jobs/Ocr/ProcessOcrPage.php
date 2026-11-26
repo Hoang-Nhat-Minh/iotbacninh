@@ -403,6 +403,10 @@ class ProcessOcrPage implements ShouldQueue
 
         if ($existing !== null) {
             $oldValue = $existing->value;
+            unset($attributes['ocr_text']); // Preserve the first OCR transcription across retries.
+            if (! $hasHumanEdit) {
+                $attributes['value_delta'] = null;
+            }
             $existing->fill($attributes);
             $existing->save();
             $field = $existing;

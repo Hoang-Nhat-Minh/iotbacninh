@@ -3,6 +3,7 @@
 use App\Http\Controllers\Labeling\Ocr\OcrCollaborationController;
 use App\Http\Controllers\Labeling\Ocr\OcrExportController;
 use App\Http\Controllers\Labeling\Ocr\OcrFormController;
+use App\Http\Controllers\Labeling\Ocr\OcrHistoryController;
 use App\Http\Controllers\Labeling\Ocr\OcrMarkController;
 use App\Http\Controllers\Labeling\Ocr\OcrModelController;
 use App\Http\Controllers\Labeling\Ocr\OcrPageImageController;
@@ -25,6 +26,8 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
     });
     Route::get('/forms/{form}', [OcrWorkspaceController::class, 'show'])->name('forms.show');
     Route::get('/forms/{form}/data', [OcrWorkspaceController::class, 'data'])->name('forms.data');
+    Route::get('/forms/{form}/history', [OcrHistoryController::class, 'index'])->name('forms.history');
+    Route::post('/forms/{form}/restore', [OcrHistoryController::class, 'restore'])->name('forms.restore');
     Route::post('/forms/{form}/retry', [OcrFormController::class, 'retry'])->name('forms.retry');
     Route::delete('/forms/{form}', [OcrFormController::class, 'destroy'])->name('forms.destroy');
     Route::post('/forms/bulk-delete', [OcrFormController::class, 'bulkDestroy'])->name('forms.bulk_destroy');

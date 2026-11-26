@@ -43,6 +43,7 @@ return [
         'connect_timeout' => (int) env('OCR_SERVICE_CONNECT_TIMEOUT', 5),
         'queue_connection' => env('OCR_QUEUE_CONNECTION', 'database'),
         'queue_name' => env('OCR_QUEUE_NAME', 'ocr'),
+        'cross_review' => env('OCR_CROSS_REVIEW', false),
         'collab_url' => env('OCR_COLLAB_URL'),
         'allow_online_models' => filter_var(env('OCR_ALLOW_ONLINE_MODELS', false), FILTER_VALIDATE_BOOLEAN),
         'block_pii_online' => filter_var(env('OCR_BLOCK_PII_ONLINE', false), FILTER_VALIDATE_BOOLEAN),
