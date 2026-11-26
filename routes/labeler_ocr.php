@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Labeling\Ocr\OcrCollaborationController;
 use App\Http\Controllers\Labeling\Ocr\OcrExportController;
 use App\Http\Controllers\Labeling\Ocr\OcrFormController;
 use App\Http\Controllers\Labeling\Ocr\OcrMarkController;
@@ -15,6 +16,13 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
     Route::get('/progress', [OcrFormController::class, 'progress'])->name('progress');
     Route::post('/upload-defaults', [OcrFormController::class, 'saveUploadDefaults'])->name('upload_defaults');
 
+    Route::get('/collab-token/{form}', [OcrCollaborationController::class, 'token'])->name('collab.token');
+    Route::prefix('internal')->withoutMiddleware(['auth', 'role:admin,manager',
+        \App\Http\Middleware\VerifyCsrfToken::class, \Illuminate\Session\Middleware\StartSession::class,
+        \Illuminate\View\Middleware\ShareErrorsFromSession::class])->group(function () {
+        Route::get('/forms/{form}/state', [OcrCollaborationController::class, 'state']);
+        Route::post('/field-events', [OcrCollaborationController::class, 'commit']);
+    });
     Route::get('/forms/{form}', [OcrWorkspaceController::class, 'show'])->name('forms.show');
     Route::get('/forms/{form}/data', [OcrWorkspaceController::class, 'data'])->name('forms.data');
     Route::post('/forms/{form}/retry', [OcrFormController::class, 'retry'])->name('forms.retry');

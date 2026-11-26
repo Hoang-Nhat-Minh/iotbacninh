@@ -9,6 +9,9 @@
 
 @section('content')
     <div class="ocr-page" id="ocr-workspace-root"
+        data-collab-url="{{ config('services.ocr.collab_url') }}"
+        data-collab-token="{{ route('labeler.ocr.collab.token', $form) }}"
+        data-user-id="{{ auth()->id() }}"
         data-form-id="{{ $form->id }}"
         data-data-url="{{ route('labeler.ocr.forms.data', $form) }}"
         data-save-field-template="{{ route('labeler.ocr.forms.fields.save', ['form' => $form->id, 'field' => '__FIELD__']) }}"
@@ -42,6 +45,7 @@
                     {{ __('ocr.form_statuses.' . $form->status, [], 'vi') }}
                 </span>
 
+                <span id="ocr-presence" class="small"></span>
                 <span id="ocr-ws-save-indicator" class="small text-muted px-2">Sẵn sàng</span>
 
                 @if ($models->isNotEmpty())
@@ -247,5 +251,9 @@
     <script src="{{ asset('vendor/ocr/konva.min.js') }}"></script>
     <script src="{{ asset('vendor/ocr/quill.js') }}"></script>
     <script src="{{ asset('vendor/ocr/split.min.js') }}"></script>
+    @if (config('services.ocr.collab_url'))
+        <script src="{{ asset('vendor/ocr/yjs.min.js') }}"></script>
+        <script src="{{ asset('js/ocr/collaboration.js') }}"></script>
+    @endif
     <script src="{{ asset('js/ocr/workspace.js') }}"></script>
 @endpush

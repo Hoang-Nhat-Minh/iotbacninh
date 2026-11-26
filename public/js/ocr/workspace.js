@@ -83,6 +83,31 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const quillInstances = new Map();
     const saveTimers = new Map();
+    let peers = [];
+    const peerColor = id => ['#9d174d','#075985','#7c3aed','#047857'][id % 4];
+    const collab = root.dataset.collabUrl ? window.OcrCollaboration(root, setSaveStatus, () => loadWorkspaceData(), users => {
+        peers = users.filter(u => String(u.id) !== root.dataset.userId);
+        document.getElementById('ocr-presence').textContent = peers.map(u => u.name).join(', ');
+        document.querySelectorAll('.ocr-peer-cursor').forEach(el => el.remove());
+        peers.forEach(u => {
+            const q = quillInstances.get(u.field);
+            const bounds = q?.getBounds(Math.min(u.cursor || 0, Math.max(0,q.getLength()-1)));
+            if (!bounds) return;
+            const cursor = document.createElement('span');
+            cursor.className = 'ocr-peer-cursor';
+            cursor.style.cssText = 'position:absolute;pointer-events:none;font-size:10px;border-left:2px solid;padding-left:2px';
+            cursor.style.left = bounds.left+'px';
+            cursor.style.top = bounds.top+'px';
+            cursor.style.color = peerColor(u.id);
+            cursor.textContent = u.name;
+            q.container.appendChild(cursor);
+        });
+        renderKonvaOverlays();
+    }, (id,value,value_delta) => {
+        const field = state.fields.find(f => f.id === id);
+        if (field) Object.assign(field, {value,value_delta,status:'edited'});
+        updateFilterCounts();
+    }) : null;
 
     // Đăng ký Quill 2 Blots dùng tag tách biệt để không đè thuộc tính nhau
     if (typeof Quill !== 'undefined') {
@@ -583,7 +608,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     y: fieldBox[1],
                     width: fieldBox[2],
                     height: fieldBox[3],
-                    stroke: stroke,
+                    stroke: peers.some(p => p.field === f.id) ? peerColor(peers.find(p => p.field === f.id).id) : stroke,
                     strokeWidth: strokeWidth,
                     dash: dash,
                     fill: fill,
@@ -799,7 +824,20 @@ document.addEventListener('DOMContentLoaded', function () {
         saveIndicatorEl.className = 'small px-2 ' + (isError ? 'text-danger fw-semibold' : 'text-muted');
     }
 
-    async function persistField(fieldId, payload) {
+    const fieldRequests = new Map();
+    function persistField(fieldId, payload) {
+        const previous = fieldRequests.get(fieldId) || Promise.resolve();
+        const request = previous.then(() => sendField(fieldId, payload));
+        fieldRequests.set(fieldId, request);
+        request.finally(() => { if (fieldRequests.get(fieldId) === request) fieldRequests.delete(fieldId); });
+        return request;
+    }
+
+    async function sendField(fieldId, payload) {
+        if (payload.status === 'approved' && collab) {
+            if (collab.pending()) { setSaveStatus('Chờ lưu các thay đổi trước khi duyệt.', true); return; }
+            payload = {status:'approved'};
+        }
         const url = saveFieldTemplate.replace('__FIELD__', String(fieldId));
         setSaveStatus('Đang lưu…', false);
 
@@ -826,30 +864,33 @@ document.addEventListener('DOMContentLoaded', function () {
                 state.form.status = data.form_status;
                 updateFormStatusBadge();
             }
+            collab?.notify();
             updateFilterCounts();
             renderKonvaOverlays();
             renderMarkMap();
             setSaveStatus('Đã lưu lúc ' + new Date().toLocaleTimeString('vi-VN'), false);
+            return true;
         } catch (err) {
             setSaveStatus(err.message || 'Lỗi khi lưu', true);
+            return false;
         }
     }
 
     function scheduleFieldSave(fieldId, q) {
-        if (saveTimers.has(fieldId)) {
-            clearTimeout(saveTimers.get(fieldId));
-        }
-        const timer = setTimeout(function () {
-            const field = state.fields.find(f => f.id === fieldId);
-            const plain = q.getText().replace(/\n$/, '');
-            const nextStatus = field && field.status === 'approved' ? 'edited' : (field && field.status === 'pending' ? 'edited' : (field ? field.status : 'edited'));
-            persistField(fieldId, {
-                value: plain,
-                value_delta: q.getContents(),
-                status: nextStatus
+        clearTimeout(saveTimers.get(fieldId)?.timer);
+        const save = () => {
+            clearTimeout(saveTimers.get(fieldId)?.timer);
+            saveTimers.delete(fieldId);
+            return persistField(fieldId, {
+                value: q.getText().replace(/\n$/, ''), value_delta: q.getContents(), status: 'edited'
             });
-        }, 1200);
-        saveTimers.set(fieldId, timer);
+        };
+        saveTimers.set(fieldId, {save, timer:setTimeout(save, 1200)});
+    }
+
+    async function approveField(field) {
+        if (saveTimers.has(field.id) && !await saveTimers.get(field.id).save()) return false;
+        return persistField(field.id, {status:'approved'});
     }
 
     function showMarkToolbarAt(clientX, clientY) {
@@ -1010,6 +1051,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function renderFields() {
+        collab?.detach();
         quillInstances.clear();
         fieldsContainer.innerHTML = '';
         updateFilterCounts();
@@ -1188,6 +1230,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
                 q.setContents(buildInitialDelta(field), 'api');
                 quillInstances.set(field.id, q);
+                collab?.attach(field.id, q);
 
                 const suggestContainer = document.createElement('div');
                 suggestContainer.className = 'ocr-suggestion-row d-none';
@@ -1223,7 +1266,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
 
                 q.on('text-change', function (delta, oldDelta, source) {
-                    if (source !== 'user') return;
+                    if (source !== 'user' || collab) return;
                     const sel = q.getSelection();
                     if (sel) {
                         // Xoá gạch chân vàng quanh vị trí người dùng vừa sửa
@@ -1272,6 +1315,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (res.ok) {
                         const d = await res.json();
                         mark.comments = mark.comments || [];
+                        collab?.notify();
                         mark.comments.push(d.comment);
                         renderFields();
                     }
@@ -1285,6 +1329,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
                     if (res.ok) {
                         const d = await res.json();
+                        collab?.notify();
                         mark.resolved_at = d.resolved_at;
                         if (d.form_status && state.form) {
                             state.form.status = d.form_status;
@@ -1302,6 +1347,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
                     if (res.ok) {
                         const d = await res.json();
+                        collab?.notify();
                         state.marks = state.marks.filter(x => x.id !== mark.id);
                         if (d.form_status && state.form) {
                             state.form.status = d.form_status;
@@ -1374,6 +1420,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             });
                             if (res.ok) {
                                 await loadWorkspaceData();
+                                collab?.notify();
                                 setSaveStatus('Đã chọn bản từ ' + (mr.model_name || 'OCR'), false);
                             } else {
                                 useBtn.disabled = false;
@@ -1407,6 +1454,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
                     if (res.ok) {
                         await loadWorkspaceData();
+                        collab?.notify();
                         setSaveStatus('Đã áp dụng gợi ý mới', false);
                     } else {
                         applyBtn.disabled = false;
@@ -1440,18 +1488,13 @@ document.addEventListener('DOMContentLoaded', function () {
             const approveBtn = document.createElement('button');
             approveBtn.type = 'button';
             approveBtn.className = 'btn btn-sm ' + (field.status === 'approved' ? 'btn-outline-secondary' : 'btn-outline-success');
+            approveBtn.disabled = Boolean(field.review_blocked);
             approveBtn.style.minHeight = '30px';
             approveBtn.innerHTML = field.status === 'approved'
                 ? '<i class="bi bi-check2-all"></i> Đã duyệt'
                 : '<i class="bi bi-check2"></i> Duyệt (Ctrl+Enter)';
-            approveBtn.addEventListener('click', function () {
-                const q = quillInstances.get(field.id);
-                const val = q ? q.getText().replace(/\n$/, '') : field.value;
-                persistField(field.id, {
-                    value: val,
-                    value_delta: q ? q.getContents() : field.value_delta,
-                    status: 'approved'
-                }).then(() => renderFields());
+            approveBtn.addEventListener('click', async () => {
+                if (await approveField(field)) renderFields();
             });
             footActions.appendChild(approveBtn);
             foot.appendChild(footActions);
@@ -1606,6 +1649,7 @@ document.addEventListener('DOMContentLoaded', function () {
             });
             if (res.ok) {
                 const d = await res.json();
+                collab?.notify();
                 state.marks.unshift(d.mark);
                 if (d.form_status && state.form) {
                     state.form.status = d.form_status;
@@ -1665,6 +1709,7 @@ document.addEventListener('DOMContentLoaded', function () {
             hideMarkToolbar();
             state.activeFieldId = targetFieldId;
             await loadWorkspaceData();
+            collab?.notify();
             focusFieldCard(targetFieldId, true);
 
             if (data.empty_region_result) {
@@ -1710,6 +1755,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 throw new Error(data.message || 'OCR lại thất bại (HTTP ' + res.status + ')');
             }
             await loadWorkspaceData();
+            collab?.notify();
             let msg = 'OCR lại xong: cập nhật ' + (data.updated_count || 0) + ' trường';
             if (data.suggestion_count > 0) {
                 msg += ', ' + data.suggestion_count + ' gợi ý mới';
@@ -1731,6 +1777,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Duyệt cả trang
     document.getElementById('ocr-btn-approve-page')?.addEventListener('click', async function () {
+        if (collab?.pending()) { setSaveStatus('Chờ lưu các thay đổi trước khi duyệt.', true); return; }
+        const saved = await Promise.all([...saveTimers.values()].map(entry => entry.save()).concat([...fieldRequests.values()]));
+        if (saved.includes(false)) return;
         const url = approvePageTemplate.replace('__PAGE__', String(state.currentPageNo));
         const res = await fetch(url, {
             method: 'POST',
@@ -1738,8 +1787,9 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         if (res.ok) {
             await loadWorkspaceData();
+            collab?.notify();
             setSaveStatus('Đã duyệt trang ' + state.currentPageNo, false);
-        }
+        } else { setSaveStatus((await res.json()).message || 'Không duyệt được trang.', true); }
     });
 
     // Gán lại trang
@@ -1765,6 +1815,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             state.currentPageNo = targetNo;
             await loadWorkspaceData();
+            collab?.notify();
         }
     });
 
@@ -1774,10 +1825,8 @@ document.addEventListener('DOMContentLoaded', function () {
             e.preventDefault();
             const f = state.fields.find(x => x.id === state.activeFieldId);
             if (!f) return;
-            const q = quillInstances.get(f.id);
-            const val = q ? q.getText().replace(/\n$/, '') : f.value;
-            persistField(f.id, { value: val, value_delta: q ? q.getContents() : f.value_delta, status: 'approved' })
-                .then(() => {
+            approveField(f).then(ok => {
+                    if (!ok) return;
                     const idx = state.fields.findIndex(x => x.id === f.id);
                     const next = state.fields.slice(idx + 1).find(x => x.status !== 'approved');
                     if (next) state.activeFieldId = next.id;
