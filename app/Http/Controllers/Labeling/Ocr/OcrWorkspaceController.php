@@ -825,12 +825,16 @@ class OcrWorkspaceController extends Controller
                 $idx++;
                 /** @var LabelOcrPage|null $page */
                 $page = $pagesByNo->get((int) $pgNo);
+                $preferredVariant = $regionPayload['variant'] ?? ($isManualRegion ? 'original' : null);
+                if (! $isManualRegion && $model->provider === 'llamaparse') {
+                    $preferredVariant = 'aligned';
+                }
                 $relPath = $this->resolveReocrPageImagePath(
                     $disk,
                     $form,
                     $page,
                     (int) $pgNo,
-                    $isManualRegion ? ($regionPayload['variant'] ?? 'original') : null
+                    $preferredVariant
                 );
 
                 $items = $pgFields->map(function (LabelOcrField $f) use ($template, $form, $regionPayload): array {
@@ -928,6 +932,14 @@ class OcrWorkspaceController extends Controller
                         : '';
                     $newConf = isset($resData['conf']) ? (float) $resData['conf'] : null;
                     $newWords = is_array($resData['words'] ?? null) ? $resData['words'] : null;
+                    if ($model->provider === 'llamaparse' && is_array($newWords)) {
+                        foreach ($newWords as &$word) {
+                            if (isset($word['grounding'])) {
+                                $word['variant'] = $relPath === $page?->aligned_path ? 'aligned' : 'original';
+                            }
+                        }
+                        unset($word);
+                    }
                     $latencyMs = isset($resData['latency_ms']) ? (int) $resData['latency_ms'] : null;
 
                     $resultModel = LabelOcrResult::create([
@@ -1009,6 +1021,11 @@ class OcrWorkspaceController extends Controller
                         ]);
                         $updatedCount++;
                     } else {
+                        if ($model->provider === 'llamaparse' && $field->ocr_model_id == $model->id
+                            && $newText === (string) $field->value && ! empty($newWords[0]['grounding'])) {
+                            $field->words = $newWords;
+                            $field->save();
+                        }
                         $suggestions[] = [
                             'field_id' => $field->id,
                             'field_key' => $field->field_key,

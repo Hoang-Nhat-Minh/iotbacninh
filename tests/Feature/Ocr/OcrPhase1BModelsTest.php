@@ -412,6 +412,47 @@ class OcrPhase1BModelsTest extends TestCase
         $this->assertSame('Bản Gemini đọc mới', $field->fresh()->value);
     }
 
+    public function test_llamaparse_reocr_refreshes_matching_approved_text_on_the_aligned_scan(): void
+    {
+        Storage::fake('ocr');
+        $this->seed(OcrModelSeeder::class);
+        $this->seedB1Template();
+        $admin = $this->createUserWithRole('admin', 'Quản trị', '3051');
+        $this->actingAs($admin)->postJson('/labeler/ocr/models/toggle-online', ['allow' => true])->assertOk();
+        $model = LabelOcrModel::where('provider', 'llamaparse')->firstOrFail();
+        $model->update(['secret' => 'qa-key', 'enabled' => true]);
+
+        $form = LabelOcrForm::create([
+            'template_id' => 'b1', 'template_version' => '1.0', 'code' => 'QA-BOX',
+            'status' => 'ready', 'created_by' => $admin->id,
+        ]);
+        foreach (['source.png', 'deskewed.png'] as $name) {
+            Storage::disk('ocr')->put($name, $this->samplePngBytes());
+        }
+        LabelOcrPage::create([
+            'form_id' => $form->id, 'page_no' => 2, 'status' => 'ready',
+            'original_path' => 'source.png', 'aligned_path' => 'deskewed.png',
+        ]);
+        $field = LabelOcrField::create([
+            'form_id' => $form->id, 'field_key' => 'c09.tra_loi', 'page_no' => 2,
+            'value' => 'Đỏ', 'status' => 'approved', 'ocr_model_id' => $model->id,
+        ]);
+        $word = ['text' => 'Đỏ', 'start' => 0, 'bbox_norm' => [0.2, 0.1, 0.1, 0.02], 'grounding' => 'word'];
+        Http::fake(['*/v1/ocr' => function (HttpClientRequest $request) use ($field, $word) {
+            $this->assertStringContainsString('filename="deskewed.png"', $request->body());
+            return Http::response([
+                'results' => [['field_key' => $field->field_key, 'text' => 'Đỏ', 'words' => [$word]]],
+            ]);
+        }]);
+        $this->postJson("/labeler/ocr/forms/{$form->id}/reocr", [
+            'scope' => 'field', 'model_id' => $model->id, 'field_ids' => [$field->id],
+        ])->assertOk();
+        $field->refresh();
+        $this->assertSame('approved', $field->status);
+        $this->assertSame('Đỏ', $field->value);
+        $this->assertEquals(array_merge($word, ['variant' => 'aligned']), $field->words[0]);
+    }
+
     public function test_llamaparse_crud_test_and_side_by_side_comparison_with_gemini(): void
     {
         Storage::fake('ocr');

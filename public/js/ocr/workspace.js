@@ -69,7 +69,8 @@ document.addEventListener('DOMContentLoaded', function () {
         pageScope: 'page',
         filter: 'all',
         activeFieldId: null,
-        activeWordIndex: null,
+        activeWordIndices: new Set(),
+        textSelection: false,
         variant: 'aligned',
         showBoxes: true,
         marqueeMode: false,
@@ -405,6 +406,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function resolveFieldBoxPx(field) {
         if (!field) return null;
+        if (field.ocr_model?.provider === 'llamaparse' && !['signature', 'checkbox_group', 'checkbox_other'].includes(field.type)) {
+            return unionBoxes((field.words || []).map(w => resolveWordBoxPx(w, field)).filter(Boolean));
+        }
         if (Array.isArray(field.bbox_norm) && field.bbox_norm.length === 4) {
             return [
                 field.bbox_norm[0] * state.imgW,
@@ -424,6 +428,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function resolveWordBoxPx(word, field) {
         if (!word) return null;
+        if (word.grounding && word.variant !== state.variant) return null;
+        if (field?.ocr_model?.provider === 'llamaparse' && !word.grounding) return null;
         if (Array.isArray(word.bbox_norm) && word.bbox_norm.length === 4) {
             return [
                 word.bbox_norm[0] * state.imgW,
@@ -538,6 +544,16 @@ document.addEventListener('DOMContentLoaded', function () {
         const q = quillInstances.get(fieldId);
         if (!q || !wordIndices || wordIndices.length === 0) return;
 
+        const field = state.fields.find(f => f.id === fieldId);
+        const plain = q.getText().replace(/\n$/, '');
+        const spans = wordIndices.map(i => field?.words?.[i]).filter(w =>
+            Number.isInteger(w?.start) && plain.startsWith(w.text, w.start));
+        if (spans.length === wordIndices.length && plain === String(field?.value ?? field?.ocr_text ?? '')) {
+            const start = Math.min(...spans.map(w => w.start));
+            const end = Math.max(...spans.map(w => w.start + w.text.length));
+            q.setSelection(start, end - start, 'api');
+            return;
+        }
         const targetSet = new Set(wordIndices.map(String));
         const delta = q.getContents();
         let offset = 0;
@@ -601,7 +617,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 strokeWidth = 2;
             }
 
-            const fieldBox = resolveFieldBoxPx(f);
+            const fieldBox = isActive && state.textSelection ? null : resolveFieldBoxPx(f);
+            const drawn = new Set();
             if (fieldBox) {
                 const fieldRect = new Konva.Rect({
                     x: fieldBox[0],
@@ -624,9 +641,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 const wb = resolveWordBoxPx(w, f);
                 if (!wb) return;
                 const isLow = w.conf !== null && w.conf !== undefined && w.conf < lowConfThreshold;
-                const isWordActive = isActive && state.activeWordIndex === wIdx;
+                const isWordActive = isActive && state.activeWordIndices.has(wIdx);
                 if (!isLow && !isWordActive) return;
 
+                const boxKey = wb.join(',') + '/' + isWordActive;
+                if (drawn.has(boxKey)) return;
+                drawn.add(boxKey);
                 const wRect = new Konva.Rect({
                     x: wb[0],
                     y: wb[1],
@@ -701,7 +721,10 @@ document.addEventListener('DOMContentLoaded', function () {
         const prevW = state.imgW;
         const prevH = state.imgH;
         const img = new window.Image();
+        const variant = state.variant;
+        const current = () => state.currentPageNo === page.page_no && state.variant === variant;
         img.onload = function () {
+            if (!current()) return;
             konvaEmpty.classList.add('d-none');
             state.imgW = img.naturalWidth || 1241;
             state.imgH = img.naturalHeight || 1754;
@@ -713,9 +736,15 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!preserveTransform || prevW !== state.imgW || prevH !== state.imgH) {
                 fitToWidthTop();
             }
-            renderKonvaOverlays();
+            const field = state.fields.find(f => f.id === state.activeFieldId && f.page_no === page.page_no);
+            if (field && state.textSelection && state.activeWordIndices.size) {
+                focusKonvaOnField(field, [...state.activeWordIndices], true);
+            } else {
+                renderKonvaOverlays();
+            }
         };
         img.onerror = function () {
+            if (!current()) return;
             const sub = konvaEmpty.querySelector('.small');
             if (sub) {
                 sub.textContent = state.variant === 'original'
@@ -727,17 +756,29 @@ document.addEventListener('DOMContentLoaded', function () {
         img.src = url + (url.includes('?') ? '&' : '?') + '_t=' + Date.now();
     }
 
-    function focusKonvaOnField(field, wordIdx) {
+    function unionBoxes(boxes) {
+        if (!boxes.length) return null;
+        const x = Math.min(...boxes.map(b => b[0]));
+        const y = Math.min(...boxes.map(b => b[1]));
+        return [x, y, Math.max(...boxes.map(b => b[0] + b[2])) - x,
+            Math.max(...boxes.map(b => b[1] + b[3])) - y];
+    }
+
+    function focusKonvaOnField(field, indices = [], textSelection = false) {
         if (!field || !stage) return;
         state.activeFieldId = field.id;
-        state.activeWordIndex = wordIdx !== undefined ? wordIdx : null;
-
-        let targetBox = resolveFieldBoxPx(field);
-        if (wordIdx !== null && wordIdx !== undefined && Array.isArray(field.words) && field.words[wordIdx]) {
-            const wb = resolveWordBoxPx(field.words[wordIdx], field);
-            if (wb) targetBox = wb;
+        state.activeWordIndices = new Set(indices);
+        state.textSelection = textSelection;
+        const selected = indices.map(i => field.words?.[i]).filter(Boolean);
+        const variant = selected.find(w => w?.grounding)?.variant;
+        if (variant && variant !== state.variant) {
+            state.variant = variant;
+            variantSelect.value = variant;
+            loadCurrentPageImage(true);
+            return;
         }
-
+        const boxes = selected.map(w => resolveWordBoxPx(w, field)).filter(Boolean);
+        const targetBox = textSelection ? unionBoxes(boxes) : resolveFieldBoxPx(field);
         if (Array.isArray(targetBox) && targetBox.length === 4 && contentGroup) {
             const [bx, by, bw, bh] = targetBox;
             const tr = contentGroup.getAbsoluteTransform();
@@ -780,8 +821,29 @@ document.addEventListener('DOMContentLoaded', function () {
             setTimeout(() => card.classList.remove('is-flash'), 700);
         }
         if (field) {
-            focusKonvaOnField(field, state.activeWordIndex);
+            focusKonvaOnField(field);
         }
+    }
+
+    function selectedWordIndices(q, range, field) {
+        const indices = new Set();
+        const length = Math.max(1, range.length);
+        const text = q.getText();
+        const words = field.words || [];
+        // Persisted or collaborative deltas can contain old indices or only plain text.
+        if (words.some(w => w.grounding) && text.replace(/\n$/, '') === String(field.value ?? field.ocr_text ?? '')) {
+            words.forEach((w, i) => {
+                if (Number.isInteger(w.start) && w.start < range.index + length &&
+                    w.start + w.text.length > range.index && text.startsWith(w.text, w.start)) indices.add(i);
+            });
+        } else {
+            for (const op of q.getContents(range.index, length).ops) {
+                const id = op.attributes?.ocrword;
+                const word = words[id];
+                if (word && typeof op.insert === 'string' && word.text.includes(op.insert)) indices.add(Number(id));
+            }
+        }
+        return Array.from(indices);
     }
 
     function buildInitialDelta(field) {
@@ -799,8 +861,8 @@ document.addEventListener('DOMContentLoaded', function () {
         words.forEach(function (w, idx) {
             const token = String(w.text || '');
             if (!token) return;
-            const foundAt = text.indexOf(token, cursor);
-            if (foundAt === -1) return;
+            const foundAt = Number.isInteger(w.start) ? w.start : text.indexOf(token, cursor);
+            if (foundAt < cursor || !text.startsWith(token, foundAt)) return;
             if (foundAt > cursor) {
                 ops.push({ insert: text.slice(cursor, foundAt) });
             }
@@ -1236,6 +1298,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 suggestContainer.className = 'ocr-suggestion-row d-none';
                 card.appendChild(suggestContainer);
 
+                const locationNote = document.createElement('small');
+                locationNote.className = 'text-muted';
+                card.appendChild(locationNote);
+
                 q.on('selection-change', function (range) {
                     if (!range) return;
                     state.activeFieldId = field.id;
@@ -1243,9 +1309,22 @@ document.addEventListener('DOMContentLoaded', function () {
                         el.classList.toggle('is-active', Number(el.dataset.fieldId) === field.id);
                     });
 
-                    const format = q.getFormat(range.index, Math.max(1, range.length));
-                    const wIdx = format && format.ocrword !== undefined ? Number(format.ocrword) : null;
-                    focusKonvaOnField(field, Number.isFinite(wIdx) ? wIdx : null);
+                    const indices = selectedWordIndices(q, range, field);
+                    if (field.page_no !== state.currentPageNo) {
+                        state.currentPageNo = field.page_no;
+                        loadCurrentPageImage(false);
+                    }
+                    focusKonvaOnField(field, indices, true);
+                    if (field.ocr_model?.provider === 'llamaparse') {
+                        const located = indices.map(i => words[i]).filter(w => w?.grounding);
+                        if (!located.length) {
+                            locationNote.textContent = 'Chưa có tọa độ cho đoạn chọn. Với phiếu cũ, hãy OCR lại trang bằng LlamaParse.';
+                        } else if (located.some(w => w.grounding !== 'word')) {
+                            locationNote.textContent = 'Đang tô vùng dòng, ô hoặc đoạn chứa chữ mà LlamaParse xác định được.';
+                        } else {
+                            locationNote.textContent = '';
+                        }
+                    }
 
                     // Gợi ý cho từ đang vàng nếu có
                     updateSuggestionBar(q, range, suggestContainer, field);
@@ -1259,7 +1338,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         state.pendingMarkTarget = {
                             field_id: field.id,
                             char_range: { index: range.index, length: range.length },
-                            bbox: (Number.isFinite(wIdx) && words[wIdx] && resolveWordBoxPx(words[wIdx], field)) || resolveFieldBoxPx(field)
+                            bbox: unionBoxes(indices.map(i => resolveWordBoxPx(words[i], field)).filter(Boolean))
                         };
                         showMarkToolbarAt(edRect.left + bounds.left, edRect.top + bounds.top);
                     }
@@ -1501,7 +1580,7 @@ document.addEventListener('DOMContentLoaded', function () {
             card.appendChild(foot);
 
             card.addEventListener('click', function (ev) {
-                if (ev.target.closest('button, input, a')) return;
+                if (ev.target.closest('button, input, a, .ql-editor')) return;
                 focusFieldCard(field.id, false);
             });
 
@@ -1577,6 +1656,8 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     variantSelect?.addEventListener('change', function () {
         state.variant = variantSelect.value;
+        state.activeWordIndices.clear();
+        state.textSelection = false;
         hideMarkToolbar();
         loadCurrentPageImage(true);
     });
@@ -1585,6 +1666,8 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!target) return;
         hideMarkToolbar();
         state.currentPageNo = target.page_no;
+        state.activeWordIndices.clear();
+        state.textSelection = false;
         loadCurrentPageImage(false);
         if (state.pageScope === 'page') {
             const firstOnPage = state.fields.find(f => f.page_no === state.currentPageNo);
