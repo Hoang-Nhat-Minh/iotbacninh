@@ -25,12 +25,21 @@ class OcrExportController extends Controller
     {
         $canViewPii = $this->permissions->canViewPii(Auth::user());
 
-        $templates = LabelOcrTemplate::query()
+        $allTemplates = LabelOcrTemplate::query()
             ->orderBy('template_id')
             ->orderByDesc('id')
-            ->get()
+            ->get();
+
+        $templatesByVersion = $allTemplates
+            ->unique(fn (LabelOcrTemplate $tpl) => $tpl->template_id . ':' . $tpl->version)
+            ->keyBy(fn (LabelOcrTemplate $tpl) => $tpl->template_id . ':' . $tpl->version);
+        $latestTemplates = $allTemplates
             ->unique('template_id')
-            ->values();
+            ->keyBy('template_id');
+        $resolveTemplate = static fn (LabelOcrForm $form): ?LabelOcrTemplate => $templatesByVersion->get($form->template_id . ':' . $form->template_version)
+            ?? $latestTemplates->get($form->template_id);
+
+        $templates = $latestTemplates->values();
 
         if (! $canViewPii) {
             $templates = $templates
@@ -62,7 +71,7 @@ class OcrExportController extends Controller
         // Bản xem trước không được lộ giá trị trường PII cho người thiếu quyền
         if (! $canViewPii) {
             foreach ($previewForms as $pf) {
-                $tpl = $this->statusService->getTemplateForForm($pf);
+                $tpl = $resolveTemplate($pf);
                 foreach ($pf->fields as $f) {
                     if ($this->statusService->isFieldPii($tpl, (string) $f->field_key, (string) $pf->template_id)) {
                         $f->value = '[Đã ẩn dữ liệu cá nhân]';
@@ -80,8 +89,40 @@ class OcrExportController extends Controller
         $formChoices = (clone $visibleFormsQuery)->whereIn('status', ['approved','needs_review'])
             ->whereDoesntHave('fields', fn ($q) => $q->where('status', '!=', 'approved'))->orderBy('id')->get(['id','code','batch_id']);
         $batches = \App\Models\Labeling\Ocr\LabelOcrBatch::whereIn('id', $formChoices->pluck('batch_id')->filter())->get(['id','name']);
+
+        // Say why the other forms cannot be exported by default: one field edited after review
+        // is enough to drop a form from the list, which otherwise looks like an empty, broken selector.
+        $choiceIds = $formChoices->pluck('id');
+        $blockedQuery = (clone $visibleFormsQuery)
+            ->when($choiceIds->isNotEmpty(), fn ($query) => $query->where(fn ($q) => $q
+                ->whereNotIn('id', $choiceIds)
+                ->orWhereHas('marks', fn ($m) => $m->where('color', 'red')->whereNull('resolved_at'))
+            ));
+
+        $blockedFormsTotal = (clone $blockedQuery)->count();
+        $blockedForms = $blockedQuery
+            ->withCount(['marks as open_red_marks' => fn ($m) => $m->where('color', 'red')->whereNull('resolved_at')])
+            ->with(['fields' => fn ($q) => $q->where('status', '!=', 'approved')->orderBy('page_no')->orderBy('id')])
+            ->orderBy('id')
+            ->take(20)
+            ->get()
+            ->map(function (LabelOcrForm $form) use ($resolveTemplate, $choiceIds) {
+                $tpl = $resolveTemplate($form);
+                return [
+                    'form' => $form,
+                    'in_choices' => $choiceIds->contains($form->id),
+                    'pending_count' => $form->fields->count(),
+                    'pending' => $form->fields->take(3)->map(function ($f) use ($tpl) {
+                        $def = $this->statusService->resolveFieldView($tpl, $f->field_key);
+                        $label = \Illuminate\Support\Str::limit((string) ($def['label'] ?? $f->field_key), 60);
+                        return trim(($def['question'] ?? '') . ' · ' . $label, ' ·') . ' (trang ' . $f->page_no . ')';
+                    })->all(),
+                    'red' => (int) $form->open_red_marks,
+                ];
+            });
+
         return view('labeling.ocr.export', compact(
-            'templates', 'formChoices', 'batches',
+            'templates', 'formChoices', 'batches', 'blockedForms', 'blockedFormsTotal',
             'approvedCounts',
             'totalFormsCount',
             'eligibleFormsCount',

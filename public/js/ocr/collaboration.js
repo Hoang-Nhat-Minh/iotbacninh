@@ -8,6 +8,9 @@ window.OcrCollaboration = function (root, status, refresh, showPresence, fieldSa
     const decode = data => Uint8Array.from(atob(data), c => c.charCodeAt(0));
     const dirty = f => f.serial !== f.saved;
     const notify = () => send({type:'refresh'});
+    // Quill.enable() rewrites contenteditable even when unchanged, which ends an IME
+    // composition: Vietnamese input methods then insert tone keys as plain letters.
+    const setEnabled = (q, on) => { if (q && q.isEnabled() !== on) q.enable(on); };
     const queueRefresh = () => {
         clearTimeout(refreshTimer);
         refreshTimer = setTimeout(() => {
@@ -46,7 +49,7 @@ window.OcrCollaboration = function (root, status, refresh, showPresence, fieldSa
         if (!f) return;
         if (m.type === 'conflict' || (m.type === 'state' && f.doc && f.epoch !== m.epoch && dirty(f))) {
             f.conflict = true;
-            f.q?.enable(false);
+            setEnabled(f.q, false);
             status('Trường đã được thay bằng phiên bản khác. Sao chép phần đang sửa trước khi tải lại.', true);
             return;
         }
@@ -64,7 +67,7 @@ window.OcrCollaboration = function (root, status, refresh, showPresence, fieldSa
         } else {
             Y.applyUpdate(f.doc, decode(m.update));
         }
-        f.q?.enable(!f.conflict);
+        setEnabled(f.q, !f.conflict);
         if (f.focusOnLoad && f.q) {
             f.q.focus();
             f.focusOnLoad = false;
@@ -114,7 +117,7 @@ window.OcrCollaboration = function (root, status, refresh, showPresence, fieldSa
             }
             f.q = q;
             if (f.doc) q.setContents(f.text.toDelta(), 'silent');
-            q.enable(Boolean(f.doc) && !f.conflict);
+            setEnabled(q, Boolean(f.doc) && !f.conflict);
             q.container.tabIndex = 0;
             const request = () => {
                 if (f.doc) return;

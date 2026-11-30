@@ -173,7 +173,7 @@
                     </div>
 
                     <div class="small text-muted d-none d-xxl-block">
-                        <code>Alt+↓/↑</code> nhảy chỗ vàng/đỏ · <code>Ctrl+Enter</code> duyệt
+                        <code>Alt+↓/↑</code> nhảy chỗ vàng/đỏ · <code>Alt+M</code> đánh dấu chữ đang bôi · <code>Ctrl+Enter</code> duyệt
                     </div>
                 </div>
 

@@ -10,6 +10,7 @@ use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -305,5 +306,65 @@ class OcrPhasesIntegrationTest extends TestCase
         $response = $this->get("/labeler/ocr/templates/{$version->id}/pages/1/image")
             ->assertOk()->assertHeader('Content-Type', 'image/png');
         $this->assertSame($bytes, $response->getContent());
+    }
+
+    public function test_export_index_reports_accurate_blocked_total_red_mark_guidance_and_avoids_template_n_plus_one(): void
+    {
+        $redForm = LabelOcrForm::create([
+            'template_id' => 'b1', 'template_version' => '1.0', 'code' => 'B1-RED',
+            'status' => 'approved', 'created_by' => $this->admin->id,
+        ]);
+        $redForm->fields()->create([
+            'field_key' => 'fruit', 'value' => 'Vải', 'page_no' => 1, 'status' => 'approved',
+        ]);
+        $redForm->marks()->create(['color' => 'red']);
+
+        for ($i = 1; $i <= 22; $i++) {
+            $pending = LabelOcrForm::create([
+                'template_id' => 'b1', 'template_version' => '1.0', 'code' => sprintf('B1-P%02d', $i),
+                'status' => 'ready', 'created_by' => $this->admin->id,
+            ]);
+            $pending->fields()->create([
+                'field_key' => 'fruit', 'value' => 'Chưa duyệt', 'page_no' => 1, 'status' => 'edited',
+            ]);
+        }
+
+        // Phiếu danh sách ký nhận (PII roster) bị chặn nhưng manager không có quyền PII không được thấy
+        LabelOcrTemplate::create([
+            'template_id' => 'roster', 'version' => '1.0', 'kind' => 'roster',
+            'title' => 'Danh sách ký nhận', 'pages' => 1, 'schema' => ['fields' => []],
+        ]);
+        $rosterForm = LabelOcrForm::create([
+            'template_id' => 'roster', 'template_version' => '1.0', 'code' => 'ROSTER-SECRET',
+            'status' => 'ready', 'created_by' => $this->admin->id,
+        ]);
+        $rosterForm->fields()->create([
+            'field_key' => 'row_01.ho_ten', 'value' => 'PII-ROSTER-NAME', 'page_no' => 1, 'status' => 'edited',
+        ]);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $response = $this->actingAs($this->manager)->get('/labeler/ocr/export');
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $templateQueries = array_filter(
+            $queries,
+            fn (array $q) => str_contains((string) ($q['query'] ?? ''), 'label_ocr_templates')
+        );
+        // 1 preload query in OcrExportController + 1 roster-template scope query in OcrPermissionService (O(1), no N+1).
+        $this->assertLessThanOrEqual(2, count($templateQueries), 'Expected constant O(1) queries for label_ocr_templates across 20 blocked forms.');
+
+        $response->assertOk()
+            ->assertViewHas('blockedFormsTotal', 23)
+            ->assertViewHas('blockedForms', fn ($items) => $items->count() === 20)
+            ->assertViewHas('formChoices', fn ($choices) => $choices->pluck('id')->contains($redForm->id))
+            ->assertSee('23 phiếu bị chặn khi xuất mặc định')
+            ->assertSee('Đang hiển thị 20/23 phiếu đầu tiên.')
+            ->assertSee('B1-RED')
+            ->assertSee('còn 1 dấu đỏ chưa xử lý (đã có trong danh sách chọn nếu bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ”)')
+            ->assertDontSee('ROSTER-SECRET')
+            ->assertDontSee('PII-PRIVATE')
+            ->assertDontSee('PII-ROSTER-NAME');
     }
 }

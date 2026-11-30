@@ -18,5 +18,5 @@
 - `Database\Factories\UserFactory` của repo hiện tại thiếu cột `role_id`, `username`, `phone` vốn bắt buộc ở bảng `users`, nên `OcrPhase0IntegrationTest` tạo user test trực tiếp bằng `Role::firstOrCreate` + `User::create` để không sửa file factory có sẵn ngoài phạm vi cho phép.
 
 ## 5. Queue OCR & liên kết DS5/DS6
-- Giữ `config/queue.php` nguyên bản (`database` driver có `retry_after = 90`). Thiết kế pipeline Phase 1 sẽ tách job theo từng trang (`ProcessOcrPage`, timeout 60s < 90s) chạy trên `--queue=ocr` để tránh job timeout trùng lặp và cập nhật tiến độ chính xác.
+- `config/queue.php` giữ mặc định `retry_after = (int) env('DB_QUEUE_RETRY_AFTER', 90)` để tương thích ngược tuyệt đối với hệ thống đang chạy; trên môi trường bật OCR khuyến nghị đặt `DB_QUEUE_RETRY_AFTER=360` (lớn hơn timeout worker `--timeout=300`) và chạy worker riêng `--queue=ocr` với `-d memory_limit=512M` để tránh job lớn (LlamaParse) bị chạy lặp hoặc OOM.
 - Bảng `label_ocr_forms` giữ cột `linked_form_id` theo đặc tả; đồng thời vì 1 tờ DS5/DS6 liên kết tới 15 phiếu B3/B4 theo cột `ma_phieu`, liên kết chi tiết từng dòng danh sách sẽ đối chiếu theo `template_id` (`b3`/`b4`) + `code` (`B3-01`..`B3-15` / `B4-01`..`B4-15`).

@@ -184,6 +184,11 @@ document.addEventListener('DOMContentLoaded', function () {
     let marqueeStart = null;
     let isPanning = false;
     let panLastPos = null;
+    let pressStart = null;
+    // Clickable overlay boxes in template pixels, in drawing order (last drawn is on top).
+    // Hits are found geometrically instead of through Konva's hit canvas: browsers that
+    // randomise canvas pixel reads against fingerprinting (Brave Shields) break that lookup.
+    let hitTargets = [];
 
     if (typeof Konva !== 'undefined') {
         const rect = konvaWrap.getBoundingClientRect();
@@ -328,6 +333,7 @@ document.addEventListener('DOMContentLoaded', function () {
             } else {
                 isPanning = true;
                 panLastPos = pointer;
+                pressStart = { x: pointer.x, y: pointer.y };
             }
         });
 
@@ -373,9 +379,30 @@ document.addEventListener('DOMContentLoaded', function () {
                     layer.batchDraw();
                 }
             }
+            const pointer = stage.getPointerPosition();
+            const start = pressStart;
             isPanning = false;
             panLastPos = null;
+            pressStart = null;
+            // A press that barely moved is a click; anything longer was a pan of the image.
+            if (start && pointer && Math.hypot(pointer.x - start.x, pointer.y - start.y) < 5) {
+                handleOverlayClick(screenToTemplate(pointer));
+            }
         });
+    }
+
+    function handleOverlayClick(pt) {
+        // The smallest box under the pointer is the most specific: a word inside its field,
+        // a short answer inside a larger neighbouring box.
+        let best = null;
+        for (const t of hitTargets) {
+            const [x, y, w, h] = t.box;
+            if (pt.x < x || pt.x > x + w || pt.y < y || pt.y > y + h) continue;
+            if (!best || w * h <= best.box[2] * best.box[3]) best = t;
+        }
+        if (!best) return;
+        focusFieldCard(best.fieldId, true);
+        if (best.wordIdx !== undefined) selectWordsInQuill(best.fieldId, [best.wordIdx]);
     }
 
     function boxesIntersect(a, b) {
@@ -407,7 +434,9 @@ document.addEventListener('DOMContentLoaded', function () {
     function resolveFieldBoxPx(field) {
         if (!field) return null;
         if (field.ocr_model?.provider === 'llamaparse' && !['signature', 'checkbox_group', 'checkbox_other'].includes(field.type)) {
-            return unionBoxes((field.words || []).map(w => resolveWordBoxPx(w, field)).filter(Boolean));
+            const grounded = unionBoxes((field.words || []).map(w => resolveWordBoxPx(w, field)).filter(Boolean));
+            // Old LlamaParse results have no grounding: fall back to the template region.
+            if (grounded) return grounded;
         }
         if (Array.isArray(field.bbox_norm) && field.bbox_norm.length === 4) {
             return [
@@ -580,6 +609,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!overlayGroup || !dimGroup) return;
         overlayGroup.destroyChildren();
         dimGroup.destroyChildren();
+        hitTargets = [];
 
         if (!state.showBoxes) {
             layer.batchDraw();
@@ -617,7 +647,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 strokeWidth = 2;
             }
 
-            const fieldBox = isActive && state.textSelection ? null : resolveFieldBoxPx(f);
+            const hasActiveWordBox = isActive && state.textSelection &&
+                [...state.activeWordIndices].some(i => resolveWordBoxPx(words[i], f));
+            const fieldBox = hasActiveWordBox ? null : resolveFieldBoxPx(f);
             const drawn = new Set();
             if (fieldBox) {
                 const fieldRect = new Konva.Rect({
@@ -629,11 +661,10 @@ document.addEventListener('DOMContentLoaded', function () {
                     strokeWidth: strokeWidth,
                     dash: dash,
                     fill: fill,
-                    cornerRadius: 3
+                    cornerRadius: 3,
+                    listening: false
                 });
-                fieldRect.on('click tap', function () {
-                    focusFieldCard(f.id, true);
-                });
+                hitTargets.push({ box: fieldBox, fieldId: f.id });
                 overlayGroup.add(fieldRect);
             }
 
@@ -655,13 +686,10 @@ document.addEventListener('DOMContentLoaded', function () {
                     fill: isWordActive ? 'rgba(79, 70, 229, 0.28)' : 'rgba(245, 170, 40, 0.36)',
                     stroke: isWordActive ? '#4f46e5' : '#b45309',
                     strokeWidth: isWordActive ? 2.5 : 1,
-                    cornerRadius: 2
+                    cornerRadius: 2,
+                    listening: false
                 });
-                wRect.on('click tap', function (evt) {
-                    evt.cancelBubble = true;
-                    focusFieldCard(f.id, true);
-                    selectWordsInQuill(f.id, [wIdx]);
-                });
+                hitTargets.push({ box: wb, fieldId: f.id, wordIdx: wIdx });
                 overlayGroup.add(wRect);
             });
         }
@@ -778,7 +806,7 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         const boxes = selected.map(w => resolveWordBoxPx(w, field)).filter(Boolean);
-        const targetBox = textSelection ? unionBoxes(boxes) : resolveFieldBoxPx(field);
+        const targetBox = (textSelection && unionBoxes(boxes)) || resolveFieldBoxPx(field);
         if (Array.isArray(targetBox) && targetBox.length === 4 && contentGroup) {
             const [bx, by, bw, bh] = targetBox;
             const tr = contentGroup.getAbsoluteTransform();
@@ -955,13 +983,14 @@ document.addEventListener('DOMContentLoaded', function () {
         return persistField(field.id, {status:'approved'});
     }
 
-    function showMarkToolbarAt(clientX, clientY) {
+    // `below`: place the toolbar under clientY so it does not cover the selected text.
+    function showMarkToolbarAt(clientX, clientY, below = false) {
         if (!markToolbar) return;
         markToolbar.classList.remove('d-none');
         const tw = markToolbar.offsetWidth || 360;
         const th = markToolbar.offsetHeight || 96;
         markToolbar.style.left = Math.max(12, Math.min(window.innerWidth - tw - 12, clientX - 100)) + 'px';
-        markToolbar.style.top = Math.max(70, Math.min(window.innerHeight - th - 12, clientY - 52)) + 'px';
+        markToolbar.style.top = Math.max(70, Math.min(window.innerHeight - th - 12, below ? clientY + 8 : clientY - 52)) + 'px';
     }
 
     function hideMarkToolbar() {
@@ -1318,9 +1347,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (field.ocr_model?.provider === 'llamaparse') {
                         const located = indices.map(i => words[i]).filter(w => w?.grounding);
                         if (!located.length) {
-                            locationNote.textContent = 'Chưa có tọa độ cho đoạn chọn. Với phiếu cũ, hãy OCR lại trang bằng LlamaParse.';
-                        } else if (located.some(w => w.grounding !== 'word')) {
+                            locationNote.textContent = 'Đang hiển thị khung câu hỏi. Muốn tô đúng từng chữ đã chọn, hãy OCR lại trang bằng LlamaParse.';
+                        } else if (located.some(w => !['word', 'gap'].includes(w.grounding))) {
                             locationNote.textContent = 'Đang tô vùng dòng, ô hoặc đoạn chứa chữ mà LlamaParse xác định được.';
+                        } else if (located.some(w => w.grounding === 'gap')) {
+                            locationNote.textContent = 'Một số chữ LlamaParse không trả tọa độ; vị trí được ước lượng giữa các chữ bên cạnh.';
                         } else {
                             locationNote.textContent = '';
                         }
@@ -1329,7 +1360,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     // Gợi ý cho từ đang vàng nếu có
                     updateSuggestionBar(q, range, suggestContainer, field);
 
-                    // Thanh công cụ nổi chọn màu đánh dấu khi bôi đen chữ
+                    // Bôi đen chữ chỉ ghi nhớ đoạn chọn; thanh chọn màu mở bằng Alt+M để không che chữ khi đọc/sửa.
                     if (range.length > 0) {
                         const bounds = q.getBounds(range.index, range.length);
                         const edRect = editorDiv.getBoundingClientRect();
@@ -1338,9 +1369,12 @@ document.addEventListener('DOMContentLoaded', function () {
                         state.pendingMarkTarget = {
                             field_id: field.id,
                             char_range: { index: range.index, length: range.length },
-                            bbox: unionBoxes(indices.map(i => resolveWordBoxPx(words[i], field)).filter(Boolean))
+                            bbox: unionBoxes(indices.map(i => resolveWordBoxPx(words[i], field)).filter(Boolean)) || resolveFieldBoxPx(field),
+                            anchor: { x: edRect.left + bounds.left, y: edRect.top + bounds.bottom }
                         };
-                        showMarkToolbarAt(edRect.left + bounds.left, edRect.top + bounds.top);
+                    } else if (state.pendingMarkTarget?.char_range) {
+                        state.pendingMarkTarget = null;
+                        hideMarkToolbar();
                     }
                 });
 
@@ -1904,6 +1938,16 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Phím tắt đối soát: Ctrl+Enter duyệt trường, Alt+ArrowDown/Up nhảy chỗ vàng/đỏ
     document.addEventListener('keydown', function (e) {
+        if (e.altKey && e.code === 'KeyM' && state.pendingMarkTarget?.anchor) {
+            e.preventDefault();
+            showMarkToolbarAt(state.pendingMarkTarget.anchor.x, state.pendingMarkTarget.anchor.y, true);
+            markNoteInput?.focus();
+            return;
+        }
+        if (e.key === 'Escape' && markToolbar && !markToolbar.classList.contains('d-none')) {
+            hideMarkToolbar();
+            return;
+        }
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && state.activeFieldId) {
             e.preventDefault();
             const f = state.fields.find(x => x.id === state.activeFieldId);

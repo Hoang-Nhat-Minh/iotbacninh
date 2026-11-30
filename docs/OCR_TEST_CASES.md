@@ -33,6 +33,16 @@ Dùng [phiếu QA-0007](../tests/Fixtures/Ocr/phieu-qa-0007.pdf). File chứa ha
 | OCR-QA-05 | Admin mở mẫu có phiếu cũ đã xử lý | Chọn trường, vẽ hoặc kéo khung rồi lưu. Mở lại mẫu mới và mở phiếu cũ. | Mẫu mới giữ khung vừa lưu. Phiếu cũ vẫn gắn phiên bản trước và tọa độ trước khi sửa. |
 | OCR-QA-06 | Có Markdown xuất từ một phiếu theo mẫu, gồm một trường tiếng Việt nhiều dòng | Vào đúng phiên bản mẫu và nhập Markdown. Thử lại sau khi nhân đôi một khối `ocr-field` cùng mã trong file. | File hợp lệ tạo phiếu mới với nội dung nhiều dòng. File lặp mã bị từ chối và số phiếu không tăng. |
 
+**OCR-QA-07 · Chọn B1 nhưng tải ảnh phiếu B2**
+
+1. Chuẩn bị hai ảnh rõ nét của trang đầu mẫu B1 và B2, có tiêu đề nhận biết được trên ảnh. Đặt tên trung tính như `scan-01.png` và `scan-02.png`.
+2. Chọn mẫu B1 và tải ảnh B1. Mở trang đối soát, kiểm tra trang gắn với B1 và không có cảnh báo sai mẫu.
+3. Tạo phiếu mới, vẫn chọn B1 và cùng mô hình OCR, rồi tải ảnh B2. Ghi lại mẫu hiển thị, cảnh báo (nếu có) và trạng thái trang sau khi xử lý.
+
+**Tiêu chí nghiệm thu đề xuất.** Với ảnh B2, người dùng được báo nội dung khác mẫu B1 đã chọn và được yêu cầu xác nhận hoặc gán lại mẫu trước khi duyệt.
+
+**Trạng thái.** Đây là ca thủ công, chưa chạy trên giao diện. Theo mã dịch vụ hiện tại, OCR dùng mẫu đã chọn và trả `needs_assignment=false` cho trang đã xử lý. Chưa có bước đối chiếu loại phiếu trong ảnh với mẫu đã chọn.
+
 ## Hồi quy tự động
 
 Các ca sau dùng chung dữ liệu mẫu B1 của [OcrPhasesIntegrationTest.php](../tests/Feature/Ocr/OcrPhasesIntegrationTest.php). Mỗi dòng mô tả một lần chạy PHPUnit.

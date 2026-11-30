@@ -55,6 +55,35 @@
                         @endforeach
                     </select>
                 </label>
+                @if ($blockedForms->isNotEmpty())
+                    <div class="alert alert-warning small mb-0" role="status">
+                        <div class="fw-semibold mb-1">
+                            {{ $blockedFormsTotal }} phiếu bị chặn khi xuất mặc định (sửa một trường sau khi duyệt sẽ huỷ duyệt trường đó):
+                        </div>
+                        <ul class="mb-0 ps-3">
+                            @foreach ($blockedForms as $blocked)
+                                <li>
+                                    <a href="{{ route('labeler.ocr.forms.show', $blocked['form']) }}">{{ $blocked['form']->code ?: '#'.$blocked['form']->id }}</a>:
+                                    @if ($blocked['pending_count'] > 0)
+                                        còn {{ $blocked['pending_count'] }} trường chưa duyệt
+                                        — {{ implode('; ', $blocked['pending']) }}{{ $blocked['pending_count'] > count($blocked['pending']) ? '; …' : '' }}.
+                                    @endif
+                                    @if ($blocked['red'] > 0)
+                                        còn {{ $blocked['red'] }} dấu đỏ chưa xử lý{{ $blocked['in_choices'] ? ' (đã có trong danh sách chọn nếu bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ”)' : '' }}.
+                                    @endif
+                                    @if ($blocked['pending_count'] === 0 && $blocked['red'] === 0)
+                                        phiếu chưa ở trạng thái đã duyệt — mở phiếu và bấm “Duyệt cả trang”.
+                                    @endif
+                                </li>
+                            @endforeach
+                        </ul>
+                        @if ($blockedFormsTotal > $blockedForms->count())
+                            <div class="mt-1 text-muted">
+                                Đang hiển thị {{ $blockedForms->count() }}/{{ $blockedFormsTotal }} phiếu đầu tiên.
+                            </div>
+                        @endif
+                    </div>
+                @endif
                 <label id="ocr-batch-choice" hidden>Đợt nhập
                     <select name="batch_id" class="form-select">
                         @foreach ($batches as $batch)<option value="{{ $batch->id }}">{{ $batch->name }}</option>@endforeach
