@@ -1,0 +1,370 @@
+<?php
+
+namespace Tests\Feature\Ocr;
+
+use App\Models\Account\Role;
+use App\Models\Labeling\LabelKnowledgeBase;
+use App\Models\Labeling\Ocr\LabelOcrBatch;
+use App\Models\Labeling\Ocr\LabelOcrForm;
+use App\Models\Labeling\Ocr\LabelOcrTemplate;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\TestCase;
+
+class OcrPhasesIntegrationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $admin;
+    private User $manager;
+    private LabelOcrTemplate $template;
+    private LabelOcrForm $form;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        foreach (['admin','manager'] as $i => $slug) {
+            $role = Role::firstOrCreate(['slug'=>$slug], ['name'=>$slug]);
+            $this->{$slug} = User::create(['role_id'=>$role->id, 'name'=>$slug, 'username'=>$slug,
+                'email'=>$slug.'@example.test','phone'=>'090999999'.$i,'password'=>'test','status'=>'active']);
+        }
+        $this->template = LabelOcrTemplate::create(['template_id'=>'b1','version'=>'1.0','kind'=>'questionnaire',
+            'title'=>'Phiếu vải','pages'=>1, 'schema'=>['fields'=>[
+                ['id'=>'fruit','page'=>1,'label'=>'Quả','type'=>'text_block','section'=>'I','bbox'=>[10,20,80,60]],
+                ['id'=>'contact','page'=>1,'label'=>'Liên hệ','type'=>'phone','pii'=>true],
+            ]]]);
+        $this->form = LabelOcrForm::create(['template_id'=>'b1','template_version'=>'1.0','status'=>'approved','created_by'=>$this->admin->id]);
+        $this->form->pages()->create(['page_no'=>1,'status'=>'ready','original_path'=>'blank.png']);
+        foreach (['fruit'=>"Vải thiều\nngọt", 'contact'=>'PII-PRIVATE'] as $key=>$value) {
+            $this->form->fields()->create(['field_key'=>$key,'value'=>$value,'ocr_text'=>$value,'page_no'=>1,'status'=>'approved']);
+        }
+    }
+
+    public function test_export_filters_pii_snapshots_and_imports_markdown_into_a_new_form(): void
+    {
+        $input = ['scope'=>'single','form_ids'=>[$this->form->id],'formats'=>['md']];
+        $md = $this->actingAs($this->manager)->post('/labeler/ocr/export/generate', $input)
+            ->assertOk()->assertSee('ocr-field fruit')->assertDontSee('PII-PRIVATE')->getContent();
+        $snapshot = $this->form->snapshots()->sole();
+        $this->assertEquals(1, $snapshot->version);
+        $this->assertCount(1, $snapshot->data['fields']);
+        $this->post('/labeler/ocr/templates/'.$this->template->id.'/import-markdown', [
+            'markdown'=>UploadedFile::fake()->createWithContent('phieu.md', $md),
+        ])->assertRedirect();
+        $imported = LabelOcrForm::latest('id')->firstOrFail();
+        $this->assertNotSame($this->form->id, $imported->id);
+        $this->assertSame("Vải thiều\nngọt", $imported->fields()->where('field_key','fruit')->sole()->value);
+        $this->getJson("/labeler/ocr/forms/{$imported->id}/data")->assertOk()
+            ->assertJsonPath('pages.0.aligned_url', route('labeler.ocr.templates.image', [$this->template,1]));
+        $this->form->update(['status'=>'ready']);
+        $this->postJson('/labeler/ocr/export/generate', $input)->assertUnprocessable();
+        $this->assertSame(1, $this->form->snapshots()->count());
+    }
+
+    public function test_publishing_to_knowledge_is_idempotent_and_rolls_back_on_export_failure(): void
+    {
+        $kb = LabelKnowledgeBase::create(['name'=>'Kho','status'=>'active']);
+        $input = ['scope'=>'single','form_ids'=>[$this->form->id],'formats'=>['knowledge'],'knowledge_base_id'=>$kb->id];
+        $this->actingAs($this->admin);
+        $this->post('/labeler/ocr/export/generate', $input)->assertRedirect();
+        $this->post('/labeler/ocr/export/generate', $input)->assertRedirect();
+        $doc = $kb->documents()->sole();
+        $chunk = $doc->chunks()->sole();
+        $this->assertSame('ocr_phieu', $doc->source_type);
+        $this->assertSame('fruit', $chunk->metadata['ma_cau']);
+        $this->assertStringNotContainsString('PII-PRIVATE', $doc->content);
+        $this->assertStringNotContainsString('PII-PRIVATE', $chunk->toJson());
+        Http::fake(['*/export/docx'=>Http::response([], 503)]);
+        $input['formats'] = ['docx','knowledge'];
+        $this->post('/labeler/ocr/export/generate', $input)->assertSessionHas('error');
+        $this->assertSame(2, $this->form->snapshots()->count());
+    }
+
+    public function test_history_cross_review_restore_and_private_events(): void
+    {
+        config(['services.ocr.cross_review'=>true]);
+        $field = $this->form->fields()->where('field_key','fruit')->firstOrFail();
+        $base = '/labeler/ocr/forms/'.$this->form->id;
+        $this->actingAs($this->manager)->postJson("$base/fields/$field->id", ['value'=>'Mới','status'=>'edited'])->assertOk();
+        $this->postJson("$base/fields/$field->id", ['status'=>'approved'])->assertConflict();
+        $this->postJson("$base/pages/1/approve")->assertConflict();
+        $this->actingAs($this->admin)->postJson("$base/pages/1/approve")->assertOk();
+        $event = $field->events()->firstOrFail();
+        $private = $this->form->fields()->where('field_key','contact')->first()->events()->create(['action'=>'ocr','new_value'=>'PII-PRIVATE']);
+        $this->actingAs($this->manager)->get("$base/history")->assertOk()->assertSee('Mới')->assertDontSee('PII-PRIVATE');
+        $this->postJson("$base/restore", ['event_id'=>$private->id])->assertNotFound();
+        $this->post("$base/restore", ['event_id'=>$event->id])->assertRedirect();
+        $this->assertSame('restore', $field->events()->latest('id')->value('action'));
+        $this->assertSame('edited', $field->fresh()->status);
+        $this->assertSame("Vải thiều\nngọt", $field->fresh()->ocr_text);
+    }
+
+    public function test_layout_preserves_pinned_version_and_rejects_stale_or_invalid_changes(): void
+    {
+        $url = "/labeler/ocr/templates/{$this->template->id}/pages/1/boxes";
+        $payload = ['boxes'=>[['id'=>'fruit','bbox'=>[5,6,70,80]]]];
+        $this->actingAs($this->manager)->putJson($url, $payload)->assertForbidden();
+        $this->actingAs($this->admin)->putJson($url, ['boxes'=>[['id'=>'fruit','bbox'=>[10,0,40000,7]]]])->assertUnprocessable();
+        $this->putJson($url, $payload)->assertOk();
+        $new = LabelOcrTemplate::latest('id')->firstOrFail();
+        $this->assertNotSame($this->template->id, $new->id);
+        $this->assertSame([5,6,70,80], $new->schema['fields'][0]['bbox']);
+        $this->assertSame([10,20,80,60], $this->template->fresh()->schema['fields'][0]['bbox']);
+        $this->assertSame('1.0', $this->form->fresh()->template_version);
+        $this->putJson($url, $payload)->assertConflict();
+        $this->deleteJson('/labeler/ocr/templates/'.$this->template->id)->assertConflict();
+    }
+
+    public function test_collab_token_and_internal_commits_recheck_permissions_and_revision(): void
+    {
+        config(['services.ocr.token'=>'ocr-test-internal','services.ocr.collab_url'=>'/labeler/ocr/ws/']);
+        $field = $this->form->fields()->where('field_key','fruit')->firstOrFail();
+        $secretField = $this->form->fields()->where('field_key','contact')->firstOrFail();
+        $token = $this->actingAs($this->manager)->getJson('/labeler/ocr/collab-token/'.$this->form->id)->assertOk()->json('token');
+        [$body,$sig] = explode('.', $token);
+        $this->assertSame(hash_hmac('sha256','ocr-ws.'.$body,'ocr-test-internal'), $sig);
+        auth()->logout();
+        $path = "/labeler/ocr/internal/forms/{$this->form->id}/state?user_id={$this->manager->id}&field_id=";
+        $this->getJson($path.$field->id)->assertForbidden();
+        $headers = ['X-OCR-Token'=>'ocr-test-internal'];
+        $this->getJson($path.$secretField->id, $headers)->assertForbidden();
+        $this->getJson($path.$field->id, $headers)->assertOk()->assertJsonPath('revision',0);
+        $data = ['user_id'=>$this->manager->id,'form_id'=>$this->form->id,'field_id'=>$field->id,
+            'revision'=>0,'update'=>base64_encode('state'),'value'=>'  Vải  ','delta'=>['ops'=>[['insert'=>'  Vải  ']]]];
+        $this->postJson('/labeler/ocr/internal/field-events', $data, $headers)->assertOk();
+        $this->postJson('/labeler/ocr/internal/field-events', $data, $headers)->assertConflict();
+        $this->assertSame('  Vải  ', $field->fresh()->value);
+        $this->assertSame($this->manager->id, $field->events()->sole()->user_id);
+        $this->getJson($path.$field->id, $headers)->assertOk()->assertJsonPath('update',$data['update']);
+        $this->withServerVariables(['REMOTE_ADDR'=>'192.0.2.1'])->getJson($path.$field->id, $headers)->assertForbidden();
+    }
+
+    public function test_mixed_upload_rejects_the_whole_batch_before_dispatch(): void
+    {
+        Queue::fake();
+        Storage::fake('ocr');
+        $this->actingAs($this->manager)->postJson('/labeler/ocr/upload', [
+            'template_hint' => 'freeform',
+            'files' => [
+                UploadedFile::fake()->image('trang-1.png'),
+                UploadedFile::fake()->createWithContent('ghi-chu.txt', 'Tệp văn bản'),
+            ],
+        ])->assertUnprocessable()->assertJsonValidationErrors('files.1');
+
+        Queue::assertNothingPushed();
+        $this->assertDatabaseCount('label_ocr_batches', 0);
+        $this->assertDatabaseCount('label_ocr_forms', 1);
+        $this->assertSame([], Storage::disk('ocr')->allFiles());
+    }
+
+    public function test_session_with_an_old_revision_cannot_replace_a_restored_value(): void
+    {
+        config(['services.ocr.token' => 'test-service']);
+        $field = $this->form->fields()->where('field_key', 'fruit')->sole();
+        $original = $field->events()->create(['action' => 'ocr', 'new_value' => $field->ocr_text]);
+        $headers = ['X-OCR-Token' => 'test-service'];
+        $stateUrl = "/labeler/ocr/internal/forms/{$this->form->id}/state?user_id={$this->manager->id}&field_id={$field->id}";
+        $edit = [
+            'user_id' => $this->manager->id, 'form_id' => $this->form->id, 'field_id' => $field->id,
+            'revision' => $original->id, 'update' => base64_encode('opaque-test-state'),
+            'value' => 'Vải chín', 'delta' => ['ops' => [['insert' => 'Vải chín']]],
+        ];
+        $edit['revision'] = $this->postJson('/labeler/ocr/internal/field-events', $edit, $headers)
+            ->assertOk()->json('revision');
+        $this->getJson($stateUrl, $headers)->assertOk()->assertJsonPath('update', $edit['update']);
+
+        $this->actingAs($this->admin)->post("/labeler/ocr/forms/{$this->form->id}/restore", [
+            'event_id' => $original->id,
+        ])->assertRedirect();
+        $restore = $field->events()->where('action', 'restore')->sole();
+        $this->postJson('/labeler/ocr/internal/field-events', $edit, $headers)->assertConflict();
+        $this->getJson($stateUrl, $headers)->assertOk()->assertJsonPath('revision', $restore->id)
+            ->assertJsonPath('epoch', $restore->id)->assertJsonPath('update', null)
+            ->assertJsonPath('value', $original->new_value);
+        $this->assertSame(3, $field->events()->count());
+    }
+
+    public function test_snapshot_restore_is_atomic_and_requires_review_again(): void
+    {
+        $url = "/labeler/ocr/forms/{$this->form->id}/restore";
+        $this->actingAs($this->admin)->post('/labeler/ocr/export/generate', [
+            'scope' => 'single', 'form_ids' => [$this->form->id], 'formats' => ['json'],
+        ])->assertOk();
+        $snapshot = $this->form->snapshots()->sole();
+        $field = $this->form->fields()->where('field_key', 'fruit')->sole();
+        $field->update(['value' => 'Đợt sau', 'reviewed_by' => $this->admin->id, 'reviewed_at' => now()]);
+
+        $this->actingAs($this->manager)->postJson($url, ['snapshot_id' => $snapshot->id])->assertForbidden();
+        $this->assertSame('Đợt sau', $field->fresh()->value);
+        $this->assertSame('approved', $this->form->fresh()->status);
+        $this->assertDatabaseCount('label_ocr_field_events', 0);
+
+        $this->actingAs($this->admin)->post($url, ['snapshot_id' => $snapshot->id])->assertRedirect();
+        $field->refresh();
+        $this->assertSame("Vải thiều\nngọt", $field->value);
+        $this->assertSame('ready', $this->form->fresh()->status);
+        $this->assertSame('edited', $field->status);
+        $this->assertNull($field->reviewed_by);
+        $this->assertNull($field->reviewed_at);
+        $event = $field->events()->sole();
+        $this->assertSame('restore', $event->action);
+        $this->assertSame($this->admin->id, $event->user_id);
+        $this->assertSame('Đợt sau', $event->old_value);
+        $this->assertSame($field->value, $event->new_value);
+    }
+
+    public function test_batch_export_excludes_other_batches_and_unresolved_red_marks(): void
+    {
+        $batch = LabelOcrBatch::create(['name' => 'Đợt A']);
+        $otherBatch = LabelOcrBatch::create(['name' => 'Đợt B']);
+        $this->form->update(['batch_id' => $batch->id]);
+        $flagged = $this->form->replicate();
+        $flagged->save();
+        $flagged->fields()->create(['field_key' => 'fruit', 'page_no' => 1, 'value' => 'Chưa đối chiếu', 'status' => 'approved']);
+        $mark = $flagged->marks()->create(['color' => 'red']);
+        $outsider = $this->form->replicate();
+        $outsider->batch_id = $otherBatch->id;
+        $outsider->save();
+        $outsider->fields()->create(['field_key' => 'fruit', 'page_no' => 1, 'value' => 'Ngoài đợt', 'status' => 'approved']);
+
+        $payload = ['scope' => 'batch', 'batch_id' => $batch->id, 'formats' => ['json']];
+        $this->actingAs($this->manager)->postJson('/labeler/ocr/export/generate', $payload)
+            ->assertOk()->assertJsonPath('id', $this->form->id)->assertJsonCount(1, 'fields')
+            ->assertJsonPath('fields.0.field_key', 'fruit');
+        $this->assertSame(0, $flagged->snapshots()->count());
+        $this->assertSame(0, $outsider->snapshots()->count());
+
+        $mark->update(['resolved_at' => now()]);
+        $response = $this->post('/labeler/ocr/export/generate', $payload)->assertDownload('du-lieu-ocr.zip');
+        $path = $response->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        try {
+            $this->assertTrue($zip->open($path) === true);
+            try {
+                $this->assertSame(2, $zip->numFiles);
+                foreach ([[$this->form, 2], [$flagged, 1]] as [$form, $version]) {
+                    $json = $zip->getFromName("phieu-{$form->id}-v{$version}.json");
+                    $this->assertNotFalse($json);
+                    $record = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+                    $this->assertSame($form->id, $record['id']);
+                    $this->assertSame(['fruit'], array_column($record['fields'], 'field_key'));
+                    $this->assertSame($version, $form->snapshots()->latest('version')->firstOrFail()->version);
+                }
+            } finally {
+                $zip->close();
+            }
+        } finally {
+            unlink($path);
+        }
+        $this->assertSame(0, $outsider->snapshots()->count());
+    }
+
+    public static function rejectedMarkdown(): array
+    {
+        return [
+            'duplicate key after valid field' => ["<!-- ocr-field fruit -->\n> Lần hai", 422],
+            'unknown key after valid field' => ["<!-- ocr-field unknown -->\n> Mới", 422],
+            'private field after valid field' => ["<!-- ocr-field contact -->\n> Liên hệ", 403],
+            'different template version' => ['<!-- ocr-template b1 2.0 -->', 422],
+        ];
+    }
+
+    #[DataProvider('rejectedMarkdown')]
+    public function test_rejected_markdown_does_not_leave_a_partial_form(string $suffix, int $status): void
+    {
+        $file = UploadedFile::fake()->createWithContent('nhap.md', "<!-- ocr-field fruit -->\n> Vải chín\n\n".$suffix."\n");
+        $this->actingAs($this->manager)->postJson("/labeler/ocr/templates/{$this->template->id}/import-markdown", [
+            'markdown' => $file,
+        ])->assertStatus($status);
+
+        $this->assertDatabaseCount('label_ocr_forms', 1);
+        $this->assertDatabaseCount('label_ocr_pages', 1);
+        $this->assertDatabaseCount('label_ocr_fields', 2);
+        $this->assertDatabaseCount('label_ocr_field_events', 0);
+    }
+
+    public function test_stale_reference_upload_keeps_only_the_published_image(): void
+    {
+        $disk = Storage::fake('ocr');
+        $url = "/labeler/ocr/templates/{$this->template->id}/pages/1/reference";
+        $first = UploadedFile::fake()->image('anh-trang.png', 200, 300);
+        $bytes = $first->get();
+        $this->actingAs($this->admin)->post($url, ['image' => $first])->assertRedirect();
+        $version = LabelOcrTemplate::latest('id')->firstOrFail();
+        $path = $version->schema['reference_images'][1];
+        $this->assertArrayNotHasKey('reference_images', $this->template->fresh()->schema);
+
+        $this->postJson($url, ['image' => UploadedFile::fake()->image('anh-cu.png', 80, 90)])->assertConflict();
+        $this->assertSame([$path], $disk->allFiles('references'));
+        $this->assertDatabaseCount('label_ocr_templates', 2);
+        $response = $this->get("/labeler/ocr/templates/{$version->id}/pages/1/image")
+            ->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->assertSame($bytes, $response->getContent());
+    }
+
+    public function test_export_index_reports_accurate_blocked_total_red_mark_guidance_and_avoids_template_n_plus_one(): void
+    {
+        $redForm = LabelOcrForm::create([
+            'template_id' => 'b1', 'template_version' => '1.0', 'code' => 'B1-RED',
+            'status' => 'approved', 'created_by' => $this->admin->id,
+        ]);
+        $redForm->fields()->create([
+            'field_key' => 'fruit', 'value' => 'Vải', 'page_no' => 1, 'status' => 'approved',
+        ]);
+        $redForm->marks()->create(['color' => 'red']);
+
+        for ($i = 1; $i <= 22; $i++) {
+            $pending = LabelOcrForm::create([
+                'template_id' => 'b1', 'template_version' => '1.0', 'code' => sprintf('B1-P%02d', $i),
+                'status' => 'ready', 'created_by' => $this->admin->id,
+            ]);
+            $pending->fields()->create([
+                'field_key' => 'fruit', 'value' => 'Chưa duyệt', 'page_no' => 1, 'status' => 'edited',
+            ]);
+        }
+
+        // Phiếu danh sách ký nhận (PII roster) bị chặn nhưng manager không có quyền PII không được thấy
+        LabelOcrTemplate::create([
+            'template_id' => 'roster', 'version' => '1.0', 'kind' => 'roster',
+            'title' => 'Danh sách ký nhận', 'pages' => 1, 'schema' => ['fields' => []],
+        ]);
+        $rosterForm = LabelOcrForm::create([
+            'template_id' => 'roster', 'template_version' => '1.0', 'code' => 'ROSTER-SECRET',
+            'status' => 'ready', 'created_by' => $this->admin->id,
+        ]);
+        $rosterForm->fields()->create([
+            'field_key' => 'row_01.ho_ten', 'value' => 'PII-ROSTER-NAME', 'page_no' => 1, 'status' => 'edited',
+        ]);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $response = $this->actingAs($this->manager)->get('/labeler/ocr/export');
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $templateQueries = array_filter(
+            $queries,
+            fn (array $q) => str_contains((string) ($q['query'] ?? ''), 'label_ocr_templates')
+        );
+        // 1 preload query in OcrExportController + 1 roster-template scope query in OcrPermissionService (O(1), no N+1).
+        $this->assertLessThanOrEqual(2, count($templateQueries), 'Expected constant O(1) queries for label_ocr_templates across 20 blocked forms.');
+
+        $response->assertOk()
+            ->assertViewHas('blockedFormsTotal', 23)
+            ->assertViewHas('blockedForms', fn ($items) => $items->count() === 20)
+            ->assertViewHas('formChoices', fn ($choices) => $choices->pluck('id')->contains($redForm->id))
+            ->assertSee('23 phiếu bị chặn khi xuất mặc định')
+            ->assertSee('Đang hiển thị 20/23 phiếu đầu tiên.')
+            ->assertSee('B1-RED')
+            ->assertSee('còn 1 dấu đỏ chưa xử lý (đã có trong danh sách chọn nếu bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ”)')
+            ->assertDontSee('ROSTER-SECRET')
+            ->assertDontSee('PII-PRIVATE')
+            ->assertDontSee('PII-ROSTER-NAME');
+    }
+}

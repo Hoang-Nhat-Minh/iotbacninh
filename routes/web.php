@@ -384,6 +384,9 @@ Route::prefix('labeler')->group(function () {
         Route::post('/knowledge/document/update/{id}', [KnowledgeBaseController::class, 'updateDocument'])->name('labeler.knowledge.document.update');
         Route::post('/knowledge/document/delete/{id}', [KnowledgeBaseController::class, 'destroyDocument'])->name('labeler.knowledge.document.delete');
         Route::get('/knowledge/document/{id}/chunks', [KnowledgeBaseController::class, 'getChunks'])->name('labeler.knowledge.document.chunks');
+
+        // Phân hệ Số hoá phiếu (OCR)
+        require base_path('routes/labeler_ocr.php');
     });
 
     // ==========================================
