@@ -2,97 +2,140 @@
 
 ## 1. Kiến trúc tách 2 repository
 
-Phân hệ OCR được chia thành 2 thành phần độc lập giao tiếp qua HTTP nội bộ (`127.0.0.1`):
+Phân hệ OCR gồm **2 thành phần độc lập** (bắt buộc chạy song song trên server):
 
-1. **Laravel (`iotbacninh`, nhánh `feature/ocr`)**:
-   - Sở hữu toàn bộ giao diện Blade (`resources/views/labeling/ocr/*`), phân quyền (`auth`, `role:admin,manager`, `label_ocr_pii_viewers`), bảng cơ sở dữ liệu MySQL (`label_ocr_*`), lưu trữ ảnh riêng tư trên disk `ocr` (`storage/app/ocr`), hàng đợi (`database`, queue `ocr`), lịch sử chỉnh sửa, xuất dữ liệu và nạp vào RAG Knowledge Base.
+```text
+Trình duyệt ──► Laravel Web (/var/www/smartagriculture.kennatech.vn)
+                     │ ghi job vào bảng `iotbacninh.jobs` (queue = ocr)
+                     ▼
+           iotbacninh-ocr-worker (PHP systemd chạy nền trên host)
+                     │ gửi ảnh + nhận kết quả qua HTTP nội bộ (X-OCR-Token)
+                     ▼
+           iotbacninh-ocr-service (Docker Python ở 127.0.0.1:9060)
+```
+
+1. **Laravel (`iotbacninh`, nhánh `main`)**:
+   - Sở hữu toàn bộ giao diện Blade (`resources/views/labeling/ocr/*`), phân quyền (`auth`, `role:admin,manager`, `label_ocr_pii_viewers`), 16 bảng `label_ocr_*`, lưu trữ ảnh riêng tư trên disk `ocr` (`storage/app/ocr`), hàng đợi (`database`, queue `ocr`), lịch sử chỉnh sửa, xuất dữ liệu và nạp vào RAG Knowledge Base.
    - Giao tiếp tới dịch vụ Python duy nhất qua `App\Services\Ocr\OcrServiceClient` (header `X-OCR-Token`).
-2. **Python `ocr_service` (repo riêng độc lập)**:
+2. **Python `iotbacninh-ocr-service`** (`https://gitlab.vienkhcnud.vn/ai_team/iotbacninh-ocr-service.git`):
    - Chạy HTTP server nội bộ tại `127.0.0.1:9060`, xác thực header `X-OCR-Token`.
-   - Quản lý 6 mẫu phiếu gốc (`b1`, `b2`, `b3`, `b4`, `ds5_b3`, `ds6_b4`), xử lý tiền xử lý/căn chỉnh/trừ mẫu/nhận dạng ô tick, gọi provider OCR (local & online), sinh file `.docx`/`.xlsx`/`.zip` và (Phase 2) chạy WebSocket riêng dùng `pycrdt` và `websockets`.
-   - Không truy cập trực tiếp các bảng nghiệp vụ MySQL của Laravel.
+   - Quản lý 6 mẫu phiếu gốc (`b1`, `b2`, `b3`, `b4`, `ds5_b3`, `ds6_b4`), xử lý tiền xử lý/căn chỉnh/trừ mẫu/nhận dạng ô tick, gọi provider OCR (local & online), sinh file `.docx`/`.xlsx`/`.zip` và (tuỳ chọn) chạy WebSocket cộng tác `ocr_collab.py` (`127.0.0.1:9061`).
+   - Không truy cập trực tiếp các bảng nghiệp vụ MariaDB/MySQL của Laravel.
 
 ---
 
-## 2. Yêu cầu môi trường & Cài đặt Laravel (Local / VPS)
+## 2. Yêu cầu môi trường & Cài đặt Laravel (Production VPS)
 
 ### Yêu cầu PHP
-- PHP >= 8.1 kèm các extension: `ext-intl` (bắt buộc để chuẩn hóa Unicode NFC tiếng Việt qua `Normalizer::FORM_C`), `ext-mbstring`, `ext-pdo_mysql`, `ext-openssl`, `ext-fileinfo`.
+- PHP >= 8.1 kèm các extension: `ext-intl` (chuẩn hóa Unicode NFC tiếng Việt qua `Normalizer::FORM_C`), `ext-gd` (che vùng PII trên ảnh quét), `ext-zip` (xuất `.docx`/`.xlsx`/`.zip`), `ext-mbstring`, `ext-pdo_mysql`, `ext-openssl`, `ext-fileinfo`.
 
 ### Cấu hình biến môi trường (`.env`)
+Giữ nguyên `QUEUE_CONNECTION=sync` của hệ thống cũ; chỉ bổ sung khối `OCR_*` sau vào cuối `.env`:
 ```env
+DB_QUEUE_RETRY_AFTER=360
 OCR_SERVICE_BASE_URL=http://127.0.0.1:9060
 OCR_SERVICE_TOKEN=<chuoi-bi-mat-chung-giua-laravel-va-python>
-OCR_SERVICE_TIMEOUT=60
-OCR_SERVICE_CONNECT_TIMEOUT=5
+OCR_SERVICE_TIMEOUT=180
+OCR_SERVICE_CONNECT_TIMEOUT=10
 OCR_QUEUE_CONNECTION=database
 OCR_QUEUE_NAME=ocr
-DB_QUEUE_RETRY_AFTER=360
-OCR_ALLOW_ONLINE_MODELS=false
+OCR_ALLOW_ONLINE_MODELS=true
+OCR_BLOCK_PII_ONLINE=true
+OCR_CROSS_REVIEW=false
+OCR_COLLAB_URL=
 OCR_LOW_CONF_THRESHOLD=0.8
 ```
+> **Quan trọng:** Mỗi khi thay đổi `.env` trên production, **bắt buộc** chạy lại `sudo -u www-data php artisan optimize && sudo systemctl restart iotbacninh-ocr-worker` để config cache và worker nhận giá trị mới.
 
-### Quy trình chạy lần đầu
+### Quy trình chạy lần đầu trên VPS (`/var/www/smartagriculture.kennatech.vn`)
 ```bash
-# 1. Tạo các thư mục storage cần thiết và cấp quyền thư mục lưu ảnh phiếu riêng tư
-mkdir -p storage/framework/views storage/framework/cache/data storage/framework/sessions storage/app/ocr bootstrap/cache
-chown -R www-data:www-data storage bootstrap/cache
+cd /var/www/smartagriculture.kennatech.vn
 
-# 2. Chạy migration tạo 16 bảng label_ocr_*
-php artisan migrate --force
+# 1. Tạo thư mục lưu ảnh phiếu riêng tư ngoài public/ và cấp quyền www-data
+sudo mkdir -p storage/app/ocr
+sudo chown -R www-data:www-data storage/app/ocr
+sudo chmod 750 storage/app/ocr
 
-# 3. Khởi tạo cấu hình 3 mô hình OCR tinh gọn (LlamaParse, Gemini 3.8 Flash, PaddleOCR-VL Local OpenAI)
-php artisan db:seed --class=OcrModelSeeder
+# 2. Chạy migration tạo 16 bảng label_ocr_* (deploy.yml đã chạy sẵn khi merge main)
+sudo -u www-data php artisan migrate --force
 
-# 4. Đồng bộ danh sách mẫu phiếu từ dịch vụ Python ocr_service
-php artisan ocr:sync-templates
+# 3. Khởi tạo cấu hình 3 mô hình OCR chuẩn (chỉ ghi bảng mới label_ocr_models)
+sudo -u www-data php artisan db:seed --class=OcrModelSeeder --force
+
+# 4. Sau khi dịch vụ Python OCR đã chạy tại 127.0.0.1:9060, đồng bộ 6 mẫu phiếu
+sudo -u www-data php artisan ocr:sync-templates
 ```
 
 ---
 
-## 3. Cấu hình vận hành trên VPS (Queue Worker, Python Service & Nginx)
+## 3. Vận hành trên VPS (Queue Worker, Docker Python Service, Nginx & Xem Log)
 
-### A. Systemd cho Laravel OCR Queue Worker
-`QUEUE_CONNECTION` chung của hệ thống giữ nguyên `sync`; chỉ các job OCR sử dụng connection `database` với queue tên `ocr`.
+### A. Systemd cho Laravel OCR Queue Worker (Bắt buộc — kể cả khi Python chạy bằng Docker)
+Web Laravel chạy bằng PHP trên host, không nằm trong Docker; worker này lấy job từ bảng `jobs` (`queue = ocr`), gửi sang Docker Python (`127.0.0.1:9060`) và lưu kết quả về DB.
 
-Tạo `/etc/systemd/system/iotbacninh-ocr-worker.service`:
-```ini
+```bash
+sudo tee /etc/systemd/system/iotbacninh-ocr-worker.service >/dev/null <<'EOF'
 [Unit]
-Description=IoT Bac Ninh Laravel OCR Queue Worker
-After=network.target mysql.service
+Description=IoT Bac Ninh OCR Queue Worker
+After=network.target mariadb.service
 
 [Service]
 User=www-data
 Group=www-data
-Restart=always
-RestartSec=3
 WorkingDirectory=/var/www/smartagriculture.kennatech.vn
-ExecStart=/usr/bin/php artisan queue:work database --queue=ocr --sleep=3 --tries=3 --timeout=300 --memory=512 --max-time=3600
-
-[Install]
-WantedBy=multi-user.target
-```
-
-### B. Systemd cho dịch vụ Python `ocr_service` (repo riêng)
-```ini
-[Unit]
-Description=IoT Bac Ninh Python OCR Service
-After=network.target
-
-[Service]
-User=www-data
-Group=www-data
-WorkingDirectory=/opt/ocr_service
-Environment="OCR_SERVICE_TOKEN=<cung-token-voi-laravel>"
-ExecStart=/opt/ocr_service/.venv/bin/python /opt/ocr_service/mock-ocr-service.py
+ExecStart=/usr/bin/php -d memory_limit=512M /var/www/smartagriculture.kennatech.vn/artisan queue:work database --queue=ocr --tries=2 --timeout=300 --sleep=3 --max-time=3600
 Restart=always
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now iotbacninh-ocr-worker
+sudo systemctl status iotbacninh-ocr-worker --no-pager
 ```
 
-### C. Đoạn cấu hình Nginx (bao gồm proxy WebSocket Phase 2)
+### B. Khởi chạy dịch vụ Python OCR bằng Docker Compose (repo riêng)
+```bash
+git clone https://gitlab.vienkhcnud.vn/ai_team/iotbacninh-ocr-service.git /home/bacninhchatbot/iotbacninh-ocr-service
+cd /home/bacninhchatbot/iotbacninh-ocr-service
+cp -n .env.example .env
+# Điền OCR_SERVICE_TOKEN trùng KHỚP với .env của Laravel
+nano .env
+mkdir -p ocr-cache
+sudo docker compose up -d --build
+
+# Kiểm tra health (bắt buộc gửi header X-OCR-Token)
+TOKEN=$(grep '^OCR_SERVICE_TOKEN=' .env | cut -d= -f2-)
+curl -s -H "X-OCR-Token: ${TOKEN}" http://127.0.0.1:9060/v1/health; echo ""
+```
+
+### C. Xem log & xử lý sự cố nhanh
+```bash
+# 1. Log Laravel OCR Queue Worker
+sudo systemctl status iotbacninh-ocr-worker --no-pager
+sudo journalctl -u iotbacninh-ocr-worker -n 100 -f
+
+# 2. Log container Python OCR (Docker)
+cd /home/bacninhchatbot/iotbacninh-ocr-service
+sudo docker compose ps
+sudo docker compose logs -f --tail=100 ocr-service
+
+# 3. Log ứng dụng Laravel
+tail -n 100 -f /var/www/smartagriculture.kennatech.vn/storage/logs/laravel.log
+
+# 4. Kiểm tra job kẹt / lỗi trong MariaDB
+sudo mariadb -e "
+  SELECT COUNT(*) AS pending_queue_jobs FROM iotbacninh.jobs WHERE queue = 'ocr';
+  SELECT id, model_id, status, progress, LEFT(error, 300) AS error, updated_at
+    FROM iotbacninh.label_ocr_jobs ORDER BY id DESC LIMIT 10;
+  SELECT id, queue, LEFT(exception, 300) AS exception, failed_at
+    FROM iotbacninh.failed_jobs ORDER BY id DESC LIMIT 5;
+"
+```
+
+### D. Đoạn cấu hình Nginx (khi bật WebSocket cộng tác `OCR_COLLAB_URL`)
 ```nginx
 location /labeler/ocr/ws/ {
     proxy_pass http://127.0.0.1:9061/ws/;
