@@ -37,6 +37,7 @@ class OcrWorkspaceController extends Controller
     {
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
+        $canApprove = $this->permissions->canApprove($user);
 
         if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
             abort(403, 'Bạn không có quyền xem danh sách chứa thông tin cá nhân.');
@@ -72,6 +73,7 @@ class OcrWorkspaceController extends Controller
         return view('labeling.ocr.workspace', compact(
             'form',
             'canViewPii',
+            'canApprove',
             'models',
             'defaultModelId',
             'allowOnline',
@@ -84,6 +86,7 @@ class OcrWorkspaceController extends Controller
     {
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
+        $canApprove = $this->permissions->canApprove($user);
 
         if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
             abort(403, 'Bạn không có quyền truy cập dữ liệu danh sách chứa thông tin cá nhân.');
@@ -120,7 +123,7 @@ class OcrWorkspaceController extends Controller
             ->orderBy('page_no')
             ->orderBy('id')
             ->get()
-            ->map(function (LabelOcrField $field) use ($form, $template, $canViewPii, $resultsByField, $pagesByNo): array {
+            ->map(function (LabelOcrField $field) use ($form, $template, $canViewPii, $canApprove, $resultsByField, $pagesByNo): array {
                 $def = $this->statusService->resolveFieldView($template, $field->field_key);
                 $isPii = $this->statusService->isFieldPii($template, $field->field_key, $form->template_id);
                 $masked = $isPii && ! $canViewPii;
@@ -200,7 +203,8 @@ class OcrWorkspaceController extends Controller
                     'rows' => $def['rows'] ?? null,
                     'pii' => $isPii,
                     'pii_masked' => $masked,
-                    'review_blocked' => config('services.ocr.cross_review') && (int) $field->events->whereIn('action', ['edit', 'restore'])->first()?->user_id === Auth::id(),
+                    'review_blocked' => ! $canApprove
+                        || (config('services.ocr.cross_review') && (int) $field->events->whereIn('action', ['edit', 'restore'])->first()?->user_id === Auth::id()),
                     'value' => $masked ? '[Đã ẩn dữ liệu cá nhân]' : $field->value,
                     'value_delta' => $masked ? null : $field->value_delta,
                     'ocr_text' => $masked ? null : $field->ocr_text,
@@ -301,6 +305,7 @@ class OcrWorkspaceController extends Controller
                 ->values(),
             'permissions' => [
                 'can_view_pii' => $canViewPii,
+                'can_approve' => $canApprove,
             ],
             'low_conf_threshold' => (float) config('services.ocr.low_conf_threshold', 0.8),
         ]);
@@ -314,6 +319,7 @@ class OcrWorkspaceController extends Controller
 
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
+        $canApprove = $this->permissions->canApprove($user);
         $template = $this->statusService->getTemplateForForm($form);
 
         if (! $canViewPii && ($this->permissions->isRosterTemplate($form->template_id) || $this->statusService->isFieldPii($template, $field->field_key, $form->template_id))) {
@@ -327,19 +333,26 @@ class OcrWorkspaceController extends Controller
             'ink_ratios' => 'nullable|array|max:200',
         ]);
 
-        return DB::transaction(function () use ($validated, $field, $form, $template, $user) {
+        if (($validated['status'] ?? null) === 'approved' && ! $canApprove) {
+            abort(403, 'Chỉ người có thẩm quyền (Quản trị viên) mới được duyệt trường OCR.');
+        }
+
+        return DB::transaction(function () use ($validated, $field, $form, $template, $user, $canApprove) {
             $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
             $field = $form->fields()->lockForUpdate()->findOrFail($field->id);
+            $oldValue = $field->value;
+            $oldStatus = $field->status;
             $newValue = array_key_exists('value', $validated)
                 ? UnicodeNormalizer::nfc($validated['value'])
                 : $field->value;
 
-            $newStatus = $validated['status'] ?? ($newValue !== $field->value ? 'edited' : $field->status);
-            if ($newStatus === 'approved') {
-                $this->statusService->assertReviewer($field, $user->id, $newValue !== $field->value);
+            $newStatus = $validated['status'] ?? ($newValue !== $oldValue ? 'edited' : $oldStatus);
+            if ($newStatus === 'approved' && ($oldStatus !== 'approved' || ($validated['status'] ?? null) === 'approved')) {
+                if (! $canApprove) {
+                    abort(403, 'Chỉ người có thẩm quyền (Quản trị viên) mới được duyệt trường OCR.');
+                }
+                $this->statusService->assertReviewer($field, $user->id, $newValue !== $oldValue);
             }
-            $oldValue = $field->value;
-            $oldStatus = $field->status;
 
             $changed = $newValue !== $oldValue
                 || $newStatus !== $oldStatus
@@ -386,6 +399,9 @@ class OcrWorkspaceController extends Controller
 
             $formStatus = $this->statusService->refreshFormStatus($form);
             $def = $this->statusService->findFieldDefinition($template, $field->field_key);
+            $reviewer = $field->reviewed_by !== null
+                ? $field->reviewer()->first(['id', 'name'])?->only(['id', 'name'])
+                : null;
 
             return response()->json([
                 'success' => true,
@@ -397,7 +413,7 @@ class OcrWorkspaceController extends Controller
                     'ink_ratios' => $field->ink_ratios,
                     'status' => $field->status,
                     'post_check_warning' => $this->statusService->validatePostOcrField($def, $field->value),
-                    'reviewer' => $field->reviewer?->only(['id', 'name']),
+                    'reviewer' => $reviewer,
                     'reviewed_at' => $field->reviewed_at?->toIso8601String(),
                 ],
             ]);
@@ -407,6 +423,10 @@ class OcrWorkspaceController extends Controller
     public function approvePage(Request $request, LabelOcrForm $form, int $pageNo): JsonResponse
     {
         $user = Auth::user();
+        if (! $this->permissions->canApprove($user)) {
+            abort(403, 'Chỉ người có thẩm quyền (Quản trị viên) mới được duyệt trang OCR.');
+        }
+
         $canViewPii = $this->permissions->canViewPii($user);
 
         if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
