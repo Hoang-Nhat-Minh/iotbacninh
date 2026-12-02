@@ -699,7 +699,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         for (const m of state.marks) {
-            if (!Array.isArray(m.bbox) || m.bbox.length !== 4) continue;
+            if (m.resolved_at || !Array.isArray(m.bbox) || m.bbox.length !== 4) continue;
             const markField = state.fields.find(f => f.id === m.field_id);
             if (markField && markField.page_no !== state.currentPageNo) continue;
             const colorMap = { red: '#b42318', orange: '#f2a33a', green: '#1f7a4d', purple: '#8b6fd6' };
@@ -918,6 +918,15 @@ document.addEventListener('DOMContentLoaded', function () {
         saveIndicatorEl.className = 'small px-2 ' + (isError ? 'text-danger fw-semibold' : 'text-muted');
     }
 
+    async function readErrorMessage(res, fallback) {
+        try {
+            const payload = await res.json();
+            return (payload && payload.message) ? String(payload.message) : fallback;
+        } catch (_err) {
+            return fallback;
+        }
+    }
+
     const fieldRequests = new Map();
     function persistField(fieldId, payload) {
         const previous = fieldRequests.get(fieldId) || Promise.resolve();
@@ -993,6 +1002,35 @@ document.addEventListener('DOMContentLoaded', function () {
         savePageBtn.classList.toggle('btn-primary', count === 0);
     }
 
+    function hasOpenRedMark(fieldId) {
+        return state.marks.some(m => m.field_id === fieldId && m.color === 'red' && !m.resolved_at);
+    }
+
+    function applyFieldStatusBadge(statusEl, field, isDirty, hasRed, hasLowWord, words) {
+        statusEl.removeAttribute('title');
+        if (isDirty) {
+            statusEl.className = 'ocr-badge ocr-badge-dirty';
+            statusEl.textContent = 'Chưa lưu';
+        } else if (hasRed || field.status === 'needs_review') {
+            statusEl.className = 'ocr-badge ocr-badge-needs_review';
+            statusEl.textContent = 'Cần hỏi lại';
+        } else if (field.status === 'approved') {
+            statusEl.className = 'ocr-badge ocr-badge-approved';
+            statusEl.textContent = 'Đã duyệt';
+            if (field.reviewer?.name) statusEl.title = 'Duyệt bởi ' + field.reviewer.name;
+        } else if (field.status === 'edited') {
+            statusEl.className = 'ocr-badge ocr-badge-edited';
+            statusEl.textContent = 'Đã sửa · Chờ duyệt';
+        } else if (hasLowWord) {
+            const lowCount = words.filter(w => w.conf !== null && w.conf < lowConfThreshold).length;
+            statusEl.className = 'ocr-badge ocr-badge-warning';
+            statusEl.textContent = lowCount + ' từ không chắc';
+        } else {
+            statusEl.className = 'ocr-badge d-none';
+            statusEl.textContent = '';
+        }
+    }
+
     function updateCardVisualState(fieldId) {
         updateSavePageButton();
         const card = fieldsContainer?.querySelector('.ocr-field-card[data-field-id="' + fieldId + '"]');
@@ -1002,7 +1040,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const isDirty = dirtyFields.has(fieldId);
         const words = Array.isArray(field.words) ? field.words : [];
         const hasLowWord = words.some(w => w.conf !== null && w.conf !== undefined && w.conf < lowConfThreshold && field.status !== 'approved');
-        const hasRed = state.marks.some(m => m.field_id === field.id && m.color === 'red' && !m.resolved_at);
+        const hasRed = hasOpenRedMark(field.id);
 
         card.classList.toggle('is-dirty', isDirty);
         card.classList.toggle('is-red', !isDirty && (hasRed || field.status === 'needs_review'));
@@ -1012,28 +1050,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const statusEl = card.querySelector('[data-role="status-badge"]');
         if (statusEl) {
-            statusEl.removeAttribute('title');
-            if (isDirty) {
-                statusEl.className = 'ocr-badge ocr-badge-dirty';
-                statusEl.textContent = 'Chưa lưu';
-            } else if (field.status === 'approved') {
-                statusEl.className = 'ocr-badge ocr-badge-approved';
-                statusEl.textContent = 'Đã duyệt';
-                if (field.reviewer?.name) statusEl.title = 'Duyệt bởi ' + field.reviewer.name;
-            } else if (field.status === 'edited') {
-                statusEl.className = 'ocr-badge ocr-badge-edited';
-                statusEl.textContent = 'Đã sửa · Chờ duyệt';
-            } else if (field.status === 'needs_review') {
-                statusEl.className = 'ocr-badge ocr-badge-needs_review';
-                statusEl.textContent = 'Cần hỏi lại';
-            } else if (hasLowWord) {
-                const lowCount = words.filter(w => w.conf !== null && w.conf < lowConfThreshold).length;
-                statusEl.className = 'ocr-badge ocr-badge-warning';
-                statusEl.textContent = lowCount + ' từ không chắc';
-            } else {
-                statusEl.className = 'ocr-badge d-none';
-                statusEl.textContent = '';
-            }
+            applyFieldStatusBadge(statusEl, field, isDirty, hasRed, hasLowWord, words);
         }
 
         const saveBtn = card.querySelector('[data-role="save-btn"]');
@@ -1172,7 +1189,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function updateFilterCounts() {
         const scoped = getScopedFields();
         const total = scoped.length;
-        const approved = scoped.filter(f => f.status === 'approved').length;
+        const approved = scoped.filter(f => f.status === 'approved' && !hasOpenRedMark(f.id)).length;
         const review = total - approved;
         const allEl = document.getElementById('ocr-count-all');
         const revEl = document.getElementById('ocr-count-review');
@@ -1311,8 +1328,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const scopedFields = getScopedFields();
         const visibleFields = scopedFields.filter(function (f) {
-            if (state.filter === 'approved') return f.status === 'approved';
-            if (state.filter === 'review') return f.status !== 'approved';
+            const redOpen = hasOpenRedMark(f.id);
+            if (state.filter === 'approved') return f.status === 'approved' && !redOpen;
+            if (state.filter === 'review') return f.status !== 'approved' || redOpen;
             return true;
         });
 
@@ -1379,26 +1397,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
             const statusBadge = document.createElement('span');
             statusBadge.dataset.role = 'status-badge';
-            if (isDirty) {
-                statusBadge.className = 'ocr-badge ocr-badge-dirty';
-                statusBadge.textContent = 'Chưa lưu';
-            } else if (field.status === 'approved') {
-                statusBadge.className = 'ocr-badge ocr-badge-approved';
-                statusBadge.textContent = 'Đã duyệt';
-                if (field.reviewer) statusBadge.title = 'Duyệt bởi ' + field.reviewer.name;
-            } else if (field.status === 'edited') {
-                statusBadge.className = 'ocr-badge ocr-badge-edited';
-                statusBadge.textContent = 'Đã sửa · Chờ duyệt';
-            } else if (field.status === 'needs_review') {
-                statusBadge.className = 'ocr-badge ocr-badge-needs_review';
-                statusBadge.textContent = 'Cần hỏi lại';
-            } else if (hasLowWord) {
-                const lowCount = words.filter(w => w.conf !== null && w.conf < lowConfThreshold).length;
-                statusBadge.className = 'ocr-badge ocr-badge-warning';
-                statusBadge.textContent = lowCount + ' từ không chắc';
-            } else {
-                statusBadge.className = 'ocr-badge d-none';
-            }
+            applyFieldStatusBadge(statusBadge, field, isDirty, hasRed, hasLowWord, words);
             rightBadges.appendChild(statusBadge);
 
             header.appendChild(titleWrap);
@@ -1569,30 +1568,106 @@ document.addEventListener('DOMContentLoaded', function () {
                 const mBox = document.createElement('div');
                 mBox.className = 'ocr-comment-thread';
                 const colorLabelMap = { red: 'Cần hỏi lại', orange: 'Nghi ngờ', green: 'Đã duyệt', purple: 'Từ địa phương' };
+                const canManageMark = mark.color !== 'red' || canApprove;
 
                 const topRow = document.createElement('div');
                 topRow.className = 'd-flex justify-content-between align-items-center gap-2';
-                topRow.innerHTML =
-                    '<span class="ocr-badge ocr-mark-badge-' + escapeAttr(mark.color) + '">' + escapeHtml(colorLabelMap[mark.color] || mark.color) + (mark.resolved_at ? ' (Đã xử lý)' : '') + '</span>' +
-                    '<div class="d-flex gap-1">' +
-                    '<button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2 ocr-resolve-mark-btn" style="min-height: 26px; font-size: 12px;">' + (mark.resolved_at ? 'Mở lại' : 'Xong') + '</button>' +
-                    '<button type="button" class="btn btn-outline-danger btn-sm py-0 px-2 ocr-delete-mark-btn" style="min-height: 26px; font-size: 12px;">×</button>' +
-                    '</div>';
+
+                const colorBadge = document.createElement('span');
+                colorBadge.className = 'ocr-badge ocr-mark-badge-' + String(mark.color || 'orange');
+                colorBadge.textContent = (colorLabelMap[mark.color] || mark.color) + (mark.resolved_at ? ' (Đã xử lý)' : '');
+                topRow.appendChild(colorBadge);
+
+                const actionGroup = document.createElement('div');
+                actionGroup.className = 'd-flex align-items-center gap-1';
+                if (canManageMark) {
+                    const resolveBtn = document.createElement('button');
+                    resolveBtn.type = 'button';
+                    resolveBtn.className = 'btn btn-outline-secondary btn-sm py-0 px-2 ocr-resolve-mark-btn';
+                    resolveBtn.style.cssText = 'min-height: 26px; font-size: 12px;';
+                    resolveBtn.textContent = mark.resolved_at ? 'Mở lại' : 'Xong';
+                    resolveBtn.addEventListener('click', async function () {
+                        const res = await fetch(markResolveTemplate.replace('__MARK__', String(mark.id)), {
+                            method: 'PATCH',
+                            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken }
+                        });
+                        if (res.ok) {
+                            const d = await res.json();
+                            collab?.notify();
+                            mark.resolved_at = d.resolved_at;
+                            if (d.form_status && state.form) {
+                                state.form.status = d.form_status;
+                                updateFormStatusBadge();
+                            }
+                            renderFields();
+                            renderKonvaOverlays();
+                        } else {
+                            setSaveStatus(await readErrorMessage(res, 'Không cập nhật được dấu đánh dấu.'), true);
+                        }
+                    });
+                    actionGroup.appendChild(resolveBtn);
+
+                    const deleteBtn = document.createElement('button');
+                    deleteBtn.type = 'button';
+                    deleteBtn.className = 'btn btn-outline-danger btn-sm py-0 px-2 ocr-delete-mark-btn';
+                    deleteBtn.style.cssText = 'min-height: 26px; font-size: 12px;';
+                    deleteBtn.textContent = '×';
+                    deleteBtn.title = 'Xóa dấu này';
+                    deleteBtn.addEventListener('click', async function () {
+                        const res = await fetch(markDeleteTemplate.replace('__MARK__', String(mark.id)), {
+                            method: 'DELETE',
+                            headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken }
+                        });
+                        if (res.ok) {
+                            const d = await res.json();
+                            collab?.notify();
+                            state.marks = state.marks.filter(x => x.id !== mark.id);
+                            if (d.form_status && state.form) {
+                                state.form.status = d.form_status;
+                                updateFormStatusBadge();
+                            }
+                            renderFields();
+                            renderKonvaOverlays();
+                        } else {
+                            setSaveStatus(await readErrorMessage(res, 'Không xóa được dấu đánh dấu.'), true);
+                        }
+                    });
+                    actionGroup.appendChild(deleteBtn);
+                } else {
+                    const waitNote = document.createElement('span');
+                    waitNote.className = mark.resolved_at ? 'small text-success' : 'small text-muted';
+                    waitNote.textContent = mark.resolved_at ? 'Quản trị viên đã xử lý' : 'Chờ Quản trị viên xử lý';
+                    actionGroup.appendChild(waitNote);
+                }
+                topRow.appendChild(actionGroup);
                 mBox.appendChild(topRow);
 
                 (mark.comments || []).forEach(function (c) {
                     const line = document.createElement('div');
-                    line.innerHTML = '<strong>' + escapeHtml(c.user ? c.user.name : 'Cán bộ') + ':</strong> ' + escapeHtml(c.body);
+                    const author = document.createElement('strong');
+                    author.textContent = (c.user ? c.user.name : 'Cán bộ') + ': ';
+                    line.appendChild(author);
+                    line.appendChild(document.createTextNode(String(c.body || '')));
                     mBox.appendChild(line);
                 });
 
                 const replyForm = document.createElement('form');
                 replyForm.className = 'd-flex gap-1 mt-1';
-                replyForm.innerHTML = '<input type="text" class="form-control form-control-sm" placeholder="Trả lời ghi chú…" style="min-height: 30px;"><button type="submit" class="btn btn-primary btn-sm" style="min-height: 30px;">Gửi</button>';
+                const replyInp = document.createElement('input');
+                replyInp.type = 'text';
+                replyInp.className = 'form-control form-control-sm';
+                replyInp.placeholder = 'Trả lời ghi chú…';
+                replyInp.style.minHeight = '30px';
+                const replySubmit = document.createElement('button');
+                replySubmit.type = 'submit';
+                replySubmit.className = 'btn btn-primary btn-sm';
+                replySubmit.style.minHeight = '30px';
+                replySubmit.textContent = 'Gửi';
+                replyForm.appendChild(replyInp);
+                replyForm.appendChild(replySubmit);
                 replyForm.addEventListener('submit', async function (ev) {
                     ev.preventDefault();
-                    const inp = replyForm.querySelector('input');
-                    const body = inp.value.trim();
+                    const body = replyInp.value.trim();
                     if (!body) return;
                     const res = await fetch(markCommentTemplate.replace('__MARK__', String(mark.id)), {
                         method: 'POST',
@@ -1605,45 +1680,11 @@ document.addEventListener('DOMContentLoaded', function () {
                         collab?.notify();
                         mark.comments.push(d.comment);
                         renderFields();
+                    } else {
+                        setSaveStatus(await readErrorMessage(res, 'Không gửi được bình luận.'), true);
                     }
                 });
                 mBox.appendChild(replyForm);
-
-                topRow.querySelector('.ocr-resolve-mark-btn').addEventListener('click', async function () {
-                    const res = await fetch(markResolveTemplate.replace('__MARK__', String(mark.id)), {
-                        method: 'PATCH',
-                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken }
-                    });
-                    if (res.ok) {
-                        const d = await res.json();
-                        collab?.notify();
-                        mark.resolved_at = d.resolved_at;
-                        if (d.form_status && state.form) {
-                            state.form.status = d.form_status;
-                            updateFormStatusBadge();
-                        }
-                        renderFields();
-                        renderKonvaOverlays();
-                    }
-                });
-
-                topRow.querySelector('.ocr-delete-mark-btn').addEventListener('click', async function () {
-                    const res = await fetch(markDeleteTemplate.replace('__MARK__', String(mark.id)), {
-                        method: 'DELETE',
-                        headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken }
-                    });
-                    if (res.ok) {
-                        const d = await res.json();
-                        collab?.notify();
-                        state.marks = state.marks.filter(x => x.id !== mark.id);
-                        if (d.form_status && state.form) {
-                            state.form.status = d.form_status;
-                            updateFormStatusBadge();
-                        }
-                        renderFields();
-                        renderKonvaOverlays();
-                    }
-                });
 
                 card.appendChild(mBox);
             });
@@ -1752,24 +1793,114 @@ document.addEventListener('DOMContentLoaded', function () {
                 card.appendChild(sugBox);
             }
 
-            // Chân thẻ: nút OCR lại + nút Lưu + nút Duyệt (chỉ Quản trị viên)
+            // Hộp nhập lý do nhanh khi bấm "Báo nghi vấn" (gắn dấu Đỏ chờ chuyên gia)
+            const flagForm = document.createElement('form');
+            flagForm.className = 'd-none p-2 rounded-3 border border-danger-subtle bg-danger-subtle bg-opacity-10 flex-wrap gap-1 align-items-center';
+            flagForm.dataset.role = 'flag-composer';
+            const setFlagFormOpen = function (open) {
+                flagForm.classList.toggle('d-none', !open);
+                flagForm.classList.toggle('d-flex', open);
+                if (!open) flagInp.value = '';
+                else flagInp.focus();
+            };
+            const flagInp = document.createElement('input');
+            flagInp.type = 'text';
+            flagInp.className = 'form-control form-control-sm flex-grow-1';
+            flagInp.placeholder = 'Ghi rõ chỗ chữ mờ / nghi vấn để chuyên gia kiểm tra (tuỳ chọn)…';
+            flagInp.style.minHeight = '30px';
+            const flagSubmit = document.createElement('button');
+            flagSubmit.type = 'submit';
+            flagSubmit.className = 'btn btn-danger btn-sm';
+            flagSubmit.style.minHeight = '30px';
+            flagSubmit.textContent = 'Gửi chờ chuyên gia';
+            const flagCancel = document.createElement('button');
+            flagCancel.type = 'button';
+            flagCancel.className = 'btn btn-outline-secondary btn-sm';
+            flagCancel.style.minHeight = '30px';
+            flagCancel.textContent = 'Hủy';
+            flagForm.appendChild(flagInp);
+            flagForm.appendChild(flagSubmit);
+            flagForm.appendChild(flagCancel);
+
+            flagCancel.addEventListener('click', function () {
+                setFlagFormOpen(false);
+            });
+            flagInp.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Escape') {
+                    setFlagFormOpen(false);
+                }
+            });
+            flagForm.addEventListener('submit', async function (ev) {
+                ev.preventDefault();
+                if (!state.form) return;
+                flagSubmit.disabled = true;
+                try {
+                    if (!collab && (dirtyFields.has(field.id) || saveTimers.has(field.id))) {
+                        await saveFieldNow(field.id, false);
+                    }
+                    const res = await fetch(marksUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                        body: JSON.stringify({
+                            form_id: state.form.id,
+                            field_id: field.id,
+                            bbox: null,
+                            color: 'red',
+                            comment: flagInp.value.trim()
+                        })
+                    });
+                    if (!res.ok) {
+                        setSaveStatus(await readErrorMessage(res, 'Không gửi được đánh dấu nghi vấn.'), true);
+                        return;
+                    }
+                    const d = await res.json();
+                    collab?.notify();
+                    state.marks.unshift(d.mark);
+                    if (d.form_status && state.form) {
+                        state.form.status = d.form_status;
+                        updateFormStatusBadge();
+                    }
+                    setSaveStatus('Đã gắn dấu đỏ chờ Quản trị viên kiểm tra.', false);
+                    renderFields();
+                    renderKonvaOverlays();
+                } finally {
+                    flagSubmit.disabled = false;
+                }
+            });
+            card.appendChild(flagForm);
+
+            // Chân thẻ: nút OCR lại + Báo nghi vấn + Lưu + Duyệt (chỉ Quản trị viên)
             const foot = document.createElement('div');
-            foot.className = 'd-flex justify-content-between align-items-center gap-2 small text-muted';
+            foot.className = 'd-flex flex-wrap justify-content-between align-items-center gap-2 small text-muted';
             foot.innerHTML = '<span>Trang ' + escapeHtml(field.page_no) + ' · <code>' + escapeHtml(field.field_key) + '</code></span>';
 
             const footActions = document.createElement('div');
-            footActions.className = 'd-flex align-items-center gap-1';
+            footActions.className = 'd-flex flex-wrap align-items-center gap-1';
 
             if (reocrUrl && reocrModelSelect && field.type !== 'signature') {
                 const reocrBtn = document.createElement('button');
                 reocrBtn.type = 'button';
                 reocrBtn.className = 'btn btn-sm btn-outline-primary';
                 reocrBtn.style.minHeight = '30px';
-                reocrBtn.innerHTML = '<i class="bi bi-stars"></i> OCR lại';
+                setBtnIconLabel(reocrBtn, 'bi-stars', 'OCR lại');
                 reocrBtn.addEventListener('click', function () {
                     runReocr('field', [field.id], reocrBtn);
                 });
                 footActions.appendChild(reocrBtn);
+            }
+
+            if (marksUrl) {
+                const flagBtn = document.createElement('button');
+                flagBtn.type = 'button';
+                flagBtn.dataset.role = 'flag-btn';
+                flagBtn.className = 'btn btn-sm ' + (hasRed ? 'btn-danger' : 'btn-outline-danger');
+                flagBtn.style.minHeight = '30px';
+                flagBtn.title = 'Đánh dấu nghi vấn (đỏ) chờ Quản trị viên kiểm tra';
+                setBtnIconLabel(flagBtn, 'bi-flag', hasRed ? 'Báo thêm' : 'Báo nghi vấn');
+                flagBtn.addEventListener('click', function () {
+                    setFlagFormOpen(flagForm.classList.contains('d-none'));
+                });
+                footActions.appendChild(flagBtn);
             }
 
             if (field.type !== 'signature') {
@@ -1823,7 +1954,7 @@ document.addEventListener('DOMContentLoaded', function () {
             card.appendChild(foot);
 
             card.addEventListener('click', function (ev) {
-                if (ev.target.closest('button, input, a, .ql-editor')) return;
+                if (ev.target.closest('button, input, form, a, .ql-editor')) return;
                 focusFieldCard(field.id, false);
             });
 

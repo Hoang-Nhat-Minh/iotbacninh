@@ -125,6 +125,9 @@ class OcrMarkController extends Controller
     {
         $form = $mark->form;
         $this->authorizeMark($mark);
+        if ($mark->color === 'red' && ! $this->permissions->canApprove(Auth::user())) {
+            abort(403, 'Chỉ Quản trị viên (chuyên gia duyệt) mới được đóng hoặc mở lại dấu đỏ cần hỏi lại.');
+        }
 
         $mark->resolved_at = $mark->resolved_at === null ? now() : null;
         $mark->save();
@@ -142,6 +145,9 @@ class OcrMarkController extends Controller
     {
         $form = $mark->form;
         $this->authorizeMark($mark);
+        if ($mark->color === 'red' && ! $this->permissions->canApprove(Auth::user())) {
+            abort(403, 'Chỉ Quản trị viên (chuyên gia duyệt) mới được xóa dấu đỏ cần hỏi lại.');
+        }
 
         $mark->delete();
         $formStatus = $form ? $this->statusService->refreshFormStatus($form) : null;

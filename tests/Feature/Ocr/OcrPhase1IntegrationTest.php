@@ -435,16 +435,24 @@ class OcrPhase1IntegrationTest extends TestCase
             'body' => 'Kiểm tra lại câu này',
         ]);
 
-        // Giải quyết dấu đỏ: manager không có thẩm quyền duyệt (403), chỉ admin mới duyệt được cả trang
+        // Giải quyết dấu đỏ & duyệt cả trang: manager bị chặn 403, chỉ admin mới đóng dấu đỏ & duyệt được
         $this->actingAs($manager)
             ->patchJson("/labeler/ocr/marks/{$markId}/resolve")
-            ->assertOk();
+            ->assertForbidden();
+
+        $this->actingAs($manager)
+            ->deleteJson("/labeler/ocr/marks/{$markId}")
+            ->assertForbidden();
 
         $this->actingAs($manager)
             ->postJson("/labeler/ocr/forms/{$form->id}/pages/2/approve")
             ->assertForbidden();
 
         $admin = $this->createUserWithRole('admin', 'Chuyên gia duyệt', '2099');
+        $this->actingAs($admin)
+            ->patchJson("/labeler/ocr/marks/{$markId}/resolve")
+            ->assertOk();
+
         $this->actingAs($admin)
             ->postJson("/labeler/ocr/forms/{$form->id}/pages/2/approve")
             ->assertOk()
