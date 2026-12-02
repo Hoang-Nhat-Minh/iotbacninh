@@ -92,9 +92,22 @@ class OcrPhasesIntegrationTest extends TestCase
         $field = $this->form->fields()->where('field_key','fruit')->firstOrFail();
         $base = '/labeler/ocr/forms/'.$this->form->id;
         $this->actingAs($this->manager)->postJson("$base/fields/$field->id", ['value'=>'Mới','status'=>'edited'])->assertOk();
-        $this->postJson("$base/fields/$field->id", ['status'=>'approved'])->assertConflict();
-        $this->postJson("$base/pages/1/approve")->assertConflict();
-        $this->actingAs($this->admin)->postJson("$base/pages/1/approve")->assertOk();
+        // Manager không có quyền duyệt (403), còn Admin tự sửa dưới cross_review bị 409 và Admin thứ 2 duyệt được (200)
+        $this->postJson("$base/fields/$field->id", ['status'=>'approved'])->assertForbidden();
+        $this->postJson("$base/pages/1/approve")->assertForbidden();
+        $this->actingAs($this->admin)->postJson("$base/fields/$field->id", ['value'=>'Mới bởi Admin','status'=>'edited'])->assertOk();
+        $this->actingAs($this->admin)->postJson("$base/fields/$field->id", ['status'=>'approved'])->assertConflict();
+        $this->actingAs($this->admin)->postJson("$base/pages/1/approve")->assertConflict();
+        $secondAdmin = User::create([
+            'role_id' => $this->admin->role_id,
+            'name' => 'Admin 2',
+            'username' => 'admin2',
+            'email' => 'admin2@example.test',
+            'phone' => '0909999988',
+            'password' => 'test',
+            'status' => 'active',
+        ]);
+        $this->actingAs($secondAdmin)->postJson("$base/pages/1/approve")->assertOk();
         $event = $field->events()->firstOrFail();
         $private = $this->form->fields()->where('field_key','contact')->first()->events()->create(['action'=>'ocr','new_value'=>'PII-PRIVATE']);
         $this->actingAs($this->manager)->get("$base/history")->assertOk()->assertSee('Mới')->assertDontSee('PII-PRIVATE');
@@ -366,5 +379,69 @@ class OcrPhasesIntegrationTest extends TestCase
             ->assertDontSee('ROSTER-SECRET')
             ->assertDontSee('PII-PRIVATE')
             ->assertDontSee('PII-ROSTER-NAME');
+    }
+
+    public function test_manager_can_only_save_and_reopen_approved_fields_while_admin_can_edit_and_approve(): void
+    {
+        config(['services.ocr.cross_review' => false]);
+        $field = $this->form->fields()->where('field_key', 'fruit')->firstOrFail();
+        $field->update(['reviewed_by' => $this->admin->id, 'reviewed_at' => now()]);
+        $base = '/labeler/ocr/forms/' . $this->form->id;
+
+        // 1. Giao diện & JSON payload: manager chỉ thấy nút Lưu (không thấy Duyệt), admin thấy cả hai
+        $this->actingAs($this->manager)->get($base)
+            ->assertOk()
+            ->assertSee('id="ocr-btn-save-page"', false)
+            ->assertDontSee('id="ocr-btn-approve-page"', false)
+            ->assertSee('data-can-approve="0"', false);
+
+        $this->actingAs($this->manager)->getJson("$base/data")
+            ->assertOk()
+            ->assertJsonPath('permissions.can_approve', false);
+
+        $this->actingAs($this->admin)->get($base)
+            ->assertOk()
+            ->assertSee('id="ocr-btn-save-page"', false)
+            ->assertSee('id="ocr-btn-approve-page"', false)
+            ->assertSee('data-can-approve="1"', false);
+
+        $this->actingAs($this->admin)->getJson("$base/data")
+            ->assertOk()
+            ->assertJsonPath('permissions.can_approve', true);
+
+        // 2. Manager sửa lại ô đã duyệt -> lưu thành công và tự chuyển về edited (chờ duyệt lại) + xóa reviewer + phiếu về ready
+        $this->actingAs($this->manager)
+            ->postJson("$base/fields/{$field->id}", ['value' => 'Vải thiều Lục Ngạn'])
+            ->assertOk()
+            ->assertJsonPath('field.status', 'edited')
+            ->assertJsonPath('field.reviewer', null)
+            ->assertJsonPath('form_status', 'ready');
+
+        $fresh = $field->fresh();
+        $this->assertSame('Vải thiều Lục Ngạn', $fresh->value);
+        $this->assertSame('edited', $fresh->status);
+        $this->assertNull($fresh->reviewed_by);
+        $this->assertNull($fresh->reviewed_at);
+        $this->assertSame('ready', $this->form->fresh()->status);
+
+        // 3. Manager cố gọi API duyệt ô hoặc duyệt trang -> 403 Forbidden
+        $this->actingAs($this->manager)
+            ->postJson("$base/fields/{$field->id}", ['status' => 'approved'])
+            ->assertForbidden();
+        $this->actingAs($this->manager)
+            ->postJson("$base/pages/1/approve")
+            ->assertForbidden();
+
+        // 4. Admin (người có thẩm quyền) được phép vừa sửa vừa duyệt trực tiếp
+        $this->actingAs($this->admin)
+            ->postJson("$base/fields/{$field->id}", ['value' => 'Vải thiều chính vụ', 'status' => 'approved'])
+            ->assertOk()
+            ->assertJsonPath('field.status', 'approved')
+            ->assertJsonPath('field.reviewer.id', $this->admin->id)
+            ->assertJsonPath('form_status', 'approved');
+
+        $this->assertSame('approved', $field->fresh()->status);
+        $this->assertSame($this->admin->id, $field->fresh()->reviewed_by);
+        $this->assertSame('approved', $this->form->fresh()->status);
     }
 }

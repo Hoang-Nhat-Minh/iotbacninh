@@ -39,6 +39,11 @@ class OcrPermissionService
         return $user?->isAdmin() ?? false;
     }
 
+    public function canApprove(?User $user): bool
+    {
+        return $user?->isAdmin() ?? false;
+    }
+
     /** @var array<string, bool> */
     private array $rosterKindCache = [];
 

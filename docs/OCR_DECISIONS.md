@@ -20,3 +20,8 @@
 ## 5. Queue OCR & liên kết DS5/DS6
 - `config/queue.php` giữ mặc định `retry_after = (int) env('DB_QUEUE_RETRY_AFTER', 90)` để tương thích ngược tuyệt đối với hệ thống đang chạy; trên môi trường bật OCR khuyến nghị đặt `DB_QUEUE_RETRY_AFTER=360` (lớn hơn timeout worker `--timeout=300`) và chạy worker riêng `--queue=ocr` với `-d memory_limit=512M` để tránh job lớn (LlamaParse) bị chạy lặp hoặc OOM.
 - Bảng `label_ocr_forms` giữ cột `linked_form_id` theo đặc tả; đồng thời vì 1 tờ DS5/DS6 liên kết tới 15 phiếu B3/B4 theo cột `ma_phieu`, liên kết chi tiết từng dòng danh sách sẽ đối chiếu theo `template_id` (`b3`/`b4`) + `code` (`B3-01`..`B3-15` / `B4-01`..`B4-15`).
+
+## 6. Tách nút Lưu với thẩm quyền Duyệt (`OcrPermissionService::canApprove`)
+- **Phân quyền duyệt:** Chỉ tài khoản vai trò `admin` (người có thẩm quyền / chuyên gia duyệt) mới được phép duyệt ô hoặc duyệt cả trang (`POST .../fields/{id}` với `status=approved`, `POST .../pages/{n}/approve`) và được phép vừa sửa vừa duyệt trực tiếp (khi `OCR_CROSS_REVIEW=false`). Tài khoản `manager` chỉ được phép sửa và lưu bản nháp (`status=edited`, bị chặn `403` nếu gửi yêu cầu duyệt).
+- **Sửa lại ô đã duyệt:** Tài khoản `manager` vẫn được phép sửa lại một ô đã duyệt; khi nội dung thay đổi, trường tự động chuyển về `status=edited` (`Đã sửa · Chờ duyệt`), xoá `reviewed_by`/`reviewed_at` và đưa trạng thái phiếu về `ready` để `admin` duyệt lại.
+- **Bảo vệ dữ liệu khi nhập liệu:** Giao diện workspace bổ sung nút `Lưu` tường minh trên từng trường + nút `Lưu` trên thanh công cụ (`Ctrl+S`), tự flush chỉnh sửa khi blur / chuyển trang / đổi bộ lọc / re-OCR và cảnh báo `beforeunload` nếu còn thay đổi chưa lưu.

@@ -306,6 +306,18 @@
     color: var(--ocr-warn-text);
 }
 
+.ocr-badge-edited {
+    background: #e0ecff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
+
+.ocr-badge-dirty {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+}
+
 /* Thanh tiến độ duyệt (mockup 02) */
 .ocr-progress-wrap {
     display: flex;
@@ -871,6 +883,14 @@
 
 .ocr-field-card.is-approved {
     border-color: #b7e2c8;
+}
+
+.ocr-field-card.is-edited {
+    border-color: #93c5fd;
+}
+
+.ocr-field-card.is-dirty {
+    border-color: #f59e0b;
 }
 
 .ocr-field-card.is-red {

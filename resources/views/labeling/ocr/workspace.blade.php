@@ -25,7 +25,8 @@
         data-apply-result-template="{{ route('labeler.ocr.forms.fields.apply_result', ['form' => $form->id, 'field' => '__FIELD__', 'result' => '__RESULT__']) }}"
         data-csrf="{{ csrf_token() }}"
         data-low-conf-threshold="{{ $lowConfThreshold }}"
-        data-can-view-pii="{{ $canViewPii ? '1' : '0' }}">
+        data-can-view-pii="{{ $canViewPii ? '1' : '0' }}"
+        data-can-approve="{{ $canApprove ? '1' : '0' }}">
 
         <div class="page-header d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
             <div>
@@ -71,10 +72,21 @@
                     <span>Gán trang</span>
                 </button>
 
-                <button type="button" class="btn btn-success-gradient px-3" id="ocr-btn-approve-page">
-                    <i class="bi bi-check-circle-fill"></i>
-                    <span>Duyệt cả trang</span>
+                <button type="button" class="btn btn-primary px-3" id="ocr-btn-save-page" title="Lưu toàn bộ chỉnh sửa hiện tại (Ctrl+S)">
+                    <i class="bi bi-floppy"></i>
+                    <span>Lưu</span>
                 </button>
+
+                @if ($canApprove)
+                    <button type="button" class="btn btn-success-gradient px-3" id="ocr-btn-approve-page">
+                        <i class="bi bi-check-circle-fill"></i>
+                        <span>Duyệt cả trang</span>
+                    </button>
+                @else
+                    <span class="ocr-badge ocr-badge-edited" title="Bạn có quyền sửa và lưu bản nháp; chỉ Quản trị viên mới có thẩm quyền duyệt chốt phiếu">
+                        <i class="bi bi-shield-lock me-1"></i>Lưu chờ Quản trị viên duyệt
+                    </span>
+                @endif
 
                 <form action="{{ route('labeler.ocr.forms.destroy', $form) }}" method="POST" class="m-0"
                     data-confirm="Xóa phiếu {{ $form->code ?: '#OCR-' . $form->id }} cùng toàn bộ ảnh và dữ liệu OCR?"
@@ -173,7 +185,7 @@
                     </div>
 
                     <div class="small text-muted d-none d-xxl-block">
-                        <code>Alt+↓/↑</code> nhảy chỗ vàng/đỏ · <code>Alt+M</code> đánh dấu chữ đang bôi · <code>Ctrl+Enter</code> duyệt
+                        <code>Alt+↓/↑</code> nhảy chỗ vàng/đỏ · <code>Alt+M</code> đánh dấu chữ đang bôi · <code>Ctrl+S</code> lưu @if ($canApprove) · <code>Ctrl+Enter</code> duyệt @endif
                     </div>
                 </div>
 
