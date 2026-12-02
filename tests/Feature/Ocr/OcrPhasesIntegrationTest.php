@@ -444,4 +444,54 @@ class OcrPhasesIntegrationTest extends TestCase
         $this->assertSame($this->admin->id, $field->fresh()->reviewed_by);
         $this->assertSame('approved', $this->form->fresh()->status);
     }
+
+    public function test_manager_can_flag_red_mark_and_comment_but_only_admin_can_resolve_or_delete_red_marks(): void
+    {
+        $field = $this->form->fields()->where('field_key', 'fruit')->firstOrFail();
+
+        // 1. Manager gắn dấu đỏ báo nghi vấn -> phiếu chuyển sang needs_review
+        $redRes = $this->actingAs($this->manager)
+            ->postJson('/labeler/ocr/marks', [
+                'form_id' => $this->form->id,
+                'field_id' => $field->id,
+                'color' => 'red',
+                'comment' => 'Chữ mờ, nhờ chuyên gia xem lại',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('form_status', 'needs_review');
+        $redMarkId = $redRes->json('mark.id');
+
+        // 2. Manager vẫn được bình luận thêm nhưng bị chặn 403 khi tự đóng (Xong) hoặc xóa dấu đỏ
+        $this->actingAs($this->manager)
+            ->postJson("/labeler/ocr/marks/{$redMarkId}/comments", ['body' => 'Bổ sung thêm bối cảnh'])
+            ->assertCreated();
+        $this->actingAs($this->manager)
+            ->patchJson("/labeler/ocr/marks/{$redMarkId}/resolve")
+            ->assertForbidden();
+        $this->actingAs($this->manager)
+            ->deleteJson("/labeler/ocr/marks/{$redMarkId}")
+            ->assertForbidden();
+
+        // 3. Dấu màu không phải đỏ (cam) manager vẫn tự đóng & xóa bình thường
+        $orangeId = $this->actingAs($this->manager)
+            ->postJson('/labeler/ocr/marks', [
+                'form_id' => $this->form->id,
+                'field_id' => $field->id,
+                'color' => 'orange',
+                'comment' => 'Ghi chú nhẹ',
+            ])
+            ->assertCreated()
+            ->json('mark.id');
+        $this->actingAs($this->manager)->patchJson("/labeler/ocr/marks/{$orangeId}/resolve")->assertOk();
+        $this->actingAs($this->manager)->deleteJson("/labeler/ocr/marks/{$orangeId}")->assertOk();
+
+        // 4. Admin đóng dấu đỏ -> phiếu quay lại trạng thái approved và admin cũng xóa được dấu đỏ
+        $this->actingAs($this->admin)
+            ->patchJson("/labeler/ocr/marks/{$redMarkId}/resolve")
+            ->assertOk()
+            ->assertJsonPath('form_status', 'approved');
+        $this->actingAs($this->admin)
+            ->deleteJson("/labeler/ocr/marks/{$redMarkId}")
+            ->assertOk();
+    }
 }
