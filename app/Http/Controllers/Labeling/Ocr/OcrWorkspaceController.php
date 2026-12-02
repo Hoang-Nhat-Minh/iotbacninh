@@ -23,6 +23,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
 
 class OcrWorkspaceController extends Controller
 {
@@ -206,7 +207,7 @@ class OcrWorkspaceController extends Controller
                     'review_blocked' => ! $canApprove
                         || (config('services.ocr.cross_review') && (int) $field->events->whereIn('action', ['edit', 'restore'])->first()?->user_id === Auth::id()),
                     'value' => $masked ? '[Đã ẩn dữ liệu cá nhân]' : $field->value,
-                    'value_delta' => $masked ? null : $field->value_delta,
+                    'value_delta' => $masked ? null : $this->sanitizeStoredDelta($field->value_delta, $field->value ?? $field->ocr_text),
                     'ocr_text' => $masked ? null : $field->ocr_text,
                     'ocr_conf' => $field->ocr_conf,
                     'words' => $masked ? [] : ($field->words ?? []),
@@ -326,18 +327,32 @@ class OcrWorkspaceController extends Controller
             abort(403, 'Bạn không có quyền chỉnh sửa trường dữ liệu cá nhân.');
         }
 
-        $validated = $request->validate([
+        $rawInput = $request->all();
+        if ($request->isJson() && $request->getContent() !== '') {
+            $decoded = json_decode($request->getContent(), true);
+            if (is_array($decoded)) {
+                $rawInput = $decoded;
+            }
+        }
+
+        $validated = Validator::make($rawInput, [
             'value' => 'nullable|string|max:65000',
             'value_delta' => 'nullable|array|max:5000',
+            'value_delta.ops' => 'required_with:value_delta|array|max:5000',
+            'value_delta.ops.*.insert' => 'present|string',
+            'value_delta.ops.*.attributes' => 'sometimes|array',
             'status' => 'nullable|string|in:pending,edited,approved,needs_review',
             'ink_ratios' => 'nullable|array|max:200',
-        ]);
+        ])->validate();
+
+        $hasDeltaInput = array_key_exists('value_delta', $rawInput);
+        $normalizedDelta = $hasDeltaInput ? $this->normalizeDelta($rawInput['value_delta']) : null;
 
         if (($validated['status'] ?? null) === 'approved' && ! $canApprove) {
             abort(403, 'Chỉ người có thẩm quyền (Quản trị viên) mới được duyệt trường OCR.');
         }
 
-        return DB::transaction(function () use ($validated, $field, $form, $template, $user, $canApprove) {
+        return DB::transaction(function () use ($validated, $hasDeltaInput, $normalizedDelta, $field, $form, $template, $user, $canApprove) {
             $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
             $field = $form->fields()->lockForUpdate()->findOrFail($field->id);
             $oldValue = $field->value;
@@ -356,7 +371,7 @@ class OcrWorkspaceController extends Controller
 
             $changed = $newValue !== $oldValue
                 || $newStatus !== $oldStatus
-                || (array_key_exists('value_delta', $validated) && $validated['value_delta'] !== $field->value_delta)
+                || ($hasDeltaInput && $normalizedDelta !== $field->value_delta)
                 || (array_key_exists('ink_ratios', $validated) && $validated['ink_ratios'] !== $field->ink_ratios);
 
             if ($changed) {
@@ -366,8 +381,8 @@ class OcrWorkspaceController extends Controller
                     $field->value_delta = null;
                 }
                 $field->value = $newValue;
-                if (array_key_exists('value_delta', $validated)) {
-                    $field->value_delta = $validated['value_delta'];
+                if ($hasDeltaInput) {
+                    $field->value_delta = $normalizedDelta;
                 }
                 if (array_key_exists('ink_ratios', $validated)) {
                     $field->ink_ratios = $validated['ink_ratios'];
@@ -409,7 +424,7 @@ class OcrWorkspaceController extends Controller
                 'field' => [
                     'id' => $field->id,
                     'value' => $field->value,
-                    'value_delta' => $field->value_delta,
+                    'value_delta' => $this->sanitizeStoredDelta($field->value_delta, $field->value ?? $field->ocr_text),
                     'ink_ratios' => $field->ink_ratios,
                     'status' => $field->status,
                     'post_check_warning' => $this->statusService->validatePostOcrField($def, $field->value),
@@ -1126,5 +1141,53 @@ class OcrWorkspaceController extends Controller
         }
 
         throw new OcrServiceException("Không tìm thấy ảnh trang {$pageNo} trên đĩa lưu trữ.");
+    }
+
+    /**
+     * Chuẩn hóa NFC cho các đoạn văn bản trong Quill Delta mà không làm mất khoảng trắng/xuống dòng.
+     */
+    private function normalizeDelta(?array $delta): ?array
+    {
+        if ($delta === null || ! is_array($delta['ops'] ?? null)) {
+            return null;
+        }
+
+        $ops = [];
+        foreach ($delta['ops'] as $op) {
+            if (! is_array($op) || ! array_key_exists('insert', $op) || ! is_string($op['insert'])) {
+                return null;
+            }
+            $cleanOp = ['insert' => UnicodeNormalizer::nfc($op['insert'])];
+            if (isset($op['attributes']) && is_array($op['attributes']) && $op['attributes'] !== []) {
+                $cleanOp['attributes'] = $op['attributes'];
+            }
+            $ops[] = $cleanOp;
+        }
+
+        return ['ops' => $ops];
+    }
+
+    /**
+     * Chỉ trả về Quill Delta đã lưu nếu mọi op đều hợp lệ và khớp nguyên văn với giá trị trường
+     * (tự phục hồi các bản ghi từng bị TrimStrings/ConvertEmptyStringsToNull làm rụng dấu cách).
+     */
+    private function sanitizeStoredDelta(?array $delta, ?string $expectedValue): ?array
+    {
+        if ($delta === null || ! is_array($delta['ops'] ?? null) || $delta['ops'] === []) {
+            return null;
+        }
+
+        $joined = '';
+        foreach ($delta['ops'] as $op) {
+            if (! is_array($op) || ! array_key_exists('insert', $op) || ! is_string($op['insert'])) {
+                return null;
+            }
+            $joined .= $op['insert'];
+        }
+
+        $deltaText = UnicodeNormalizer::nfc(preg_replace('/\n$/', '', $joined) ?? $joined);
+        $expected = UnicodeNormalizer::nfc((string) ($expectedValue ?? ''));
+
+        return $deltaText === $expected ? $delta : null;
     }
 }

@@ -494,4 +494,75 @@ class OcrPhasesIntegrationTest extends TestCase
             ->deleteJson("/labeler/ocr/marks/{$redMarkId}")
             ->assertOk();
     }
+
+    public function test_save_field_preserves_spaces_in_value_delta_and_heals_corrupted_delta(): void
+    {
+        $field = $this->form->fields()->where('field_key', 'fruit')->firstOrFail();
+        $base = "/labeler/ocr/forms/{$this->form->id}";
+
+        $delta = [
+            'ops' => [
+                ['insert' => 'Thôn', 'attributes' => ['ocrword' => '0']],
+                ['insert' => ' '],
+                ['insert' => 'Duất ', 'attributes' => ['ocrword' => '1']],
+                ['insert' => 'Du,', 'attributes' => ['ocrword' => '2']],
+                ['insert' => ' xã', 'attributes' => ['ocrword' => '3']],
+                ['insert' => ' '],
+                ['insert' => 'Phúc', 'attributes' => ['ocrword' => '4']],
+                ['insert' => ' '],
+                ['insert' => "Hòa\n", 'attributes' => ['ocrword' => '5']],
+            ],
+        ];
+
+        // 1. Lưu Quill Delta có op khoảng trắng đứng riêng + khoảng trắng đầu/cuối + \n không bị TrimStrings/ConvertEmptyStringsToNull cắt mất
+        $saveRes = $this->actingAs($this->manager)
+            ->postJson("$base/fields/{$field->id}", [
+                'value' => 'Thôn Duất Du, xã Phúc Hòa',
+                'value_delta' => $delta,
+                'status' => 'edited',
+            ])
+            ->assertOk()
+            ->assertJsonPath('field.value', 'Thôn Duất Du, xã Phúc Hòa')
+            ->assertJsonPath('field.value_delta.ops.0.attributes.ocrword', '0')
+            ->assertJsonPath('field.value_delta.ops.1.insert', ' ')
+            ->assertJsonPath('field.value_delta.ops.2.insert', 'Duất ')
+            ->assertJsonPath('field.value_delta.ops.4.insert', ' xã')
+            ->assertJsonPath('field.value_delta.ops.8.insert', "Hòa\n");
+
+        $this->assertSame($delta, $field->fresh()->value_delta);
+        $this->assertSame($delta, $saveRes->json('field.value_delta'));
+
+        // 2. Tải lại /data trả về nguyên vẹn value_delta có đủ dấu cách
+        $dataFields = collect($this->actingAs($this->manager)->getJson("$base/data")->assertOk()->json('fields'));
+        $loaded = $dataFields->firstWhere('id', $field->id);
+        $this->assertSame($delta, $loaded['value_delta']);
+
+        // 3. Tự phục hồi bản ghi cũ từng bị TrimStrings/ConvertEmptyStringsToNull làm rụng dấu cách thành null
+        $field->forceFill([
+            'value' => 'Thôn Duất Du, xã Phúc Hòa',
+            'value_delta' => [
+                'ops' => [
+                    ['insert' => 'Thôn', 'attributes' => ['ocrword' => '0']],
+                    ['insert' => null],
+                    ['insert' => 'Duất', 'attributes' => ['ocrword' => '1']],
+                ],
+            ],
+        ])->save();
+
+        $healedFields = collect($this->actingAs($this->manager)->getJson("$base/data")->assertOk()->json('fields'));
+        $healed = $healedFields->firstWhere('id', $field->id);
+        $this->assertSame('Thôn Duất Du, xã Phúc Hòa', $healed['value']);
+        $this->assertNull($healed['value_delta']);
+
+        // 4. Xóa trắng ô nhập lưu về chuỗi rỗng '' chứ không thành null (tránh hồi sinh ocr_text cũ khi tải lại)
+        $this->actingAs($this->manager)
+            ->postJson("$base/fields/{$field->id}", [
+                'value' => '',
+                'value_delta' => ['ops' => [['insert' => "\n"]]],
+                'status' => 'edited',
+            ])
+            ->assertOk()
+            ->assertJsonPath('field.value', '');
+        $this->assertSame('', $field->fresh()->value);
+    }
 }
