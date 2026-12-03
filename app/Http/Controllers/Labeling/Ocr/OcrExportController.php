@@ -13,6 +13,7 @@ use App\Services\Ocr\OcrServiceException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class OcrExportController extends Controller
 {
@@ -86,9 +87,23 @@ class OcrExportController extends Controller
             ->orderBy('name')
             ->get();
 
-        $formChoices = (clone $visibleFormsQuery)->whereIn('status', ['approved','needs_review'])
-            ->whereDoesntHave('fields', fn ($q) => $q->where('status', '!=', 'approved'))->orderBy('id')->get(['id','code','batch_id']);
-        $batches = \App\Models\Labeling\Ocr\LabelOcrBatch::whereIn('id', $formChoices->pluck('batch_id')->filter())->get(['id','name']);
+        $formChoices = (clone $visibleFormsQuery)->whereIn('status', ['approved', 'needs_review'])
+            ->whereDoesntHave('fields', fn ($q) => $q->where('status', '!=', 'approved'))
+            ->withCount(['marks as open_red_marks' => fn ($m) => $m->where('color', 'red')->whereNull('resolved_at')])
+            ->orderBy('id')
+            ->get(['id', 'code', 'batch_id', 'status']);
+        $batches = \App\Models\Labeling\Ocr\LabelOcrBatch::whereIn('id', $formChoices->pluck('batch_id')->filter())
+            ->orderBy('id')
+            ->get(['id', 'name'])
+            ->map(function ($batch) use ($formChoices) {
+                $inBatch = $formChoices->where('batch_id', $batch->id);
+                $batch->eligible_without_red = $inBatch
+                    ->filter(fn ($f) => $f->status === 'approved' && (int) $f->open_red_marks === 0)
+                    ->count();
+                $batch->total_exportable = $inBatch->count();
+
+                return $batch;
+            });
 
         // Say why the other forms cannot be exported by default: one field edited after review
         // is enough to drop a form from the list, which otherwise looks like an empty, broken selector.
@@ -145,19 +160,42 @@ class OcrExportController extends Controller
         ]);
         $formats = $data['formats'];
         $ids = $data['form_ids'] ?? [];
-        abort_if($data['scope'] === 'single' && count($ids) !== 1, 422, 'Chọn đúng một phiếu.');
+        if ($data['scope'] === 'single' && count($ids) !== 1) {
+            return $this->rejectExport($request, 'Vui lòng chọn đúng một phiếu.');
+        }
         $knowledge = in_array('knowledge', $formats, true);
-        abort_if($knowledge && empty($data['knowledge_base_id']), 422, 'Chọn kho tri thức đích.');
+        if ($knowledge && empty($data['knowledge_base_id'])) {
+            return $this->rejectExport($request, 'Vui lòng chọn Kho tri thức RAG đích trước khi đẩy tri thức.');
+        }
         try {
             return DB::transaction(function () use ($request, $export, $data, $formats, $ids, $knowledge) {
-                $query = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $request->user())
-                    ->whereIn('status', $request->boolean('without_red', true) ? ['approved'] : ['approved','needs_review'])->when($data['template_id'] ?? null, fn ($q, $tid) => $q->where('template_id', $tid));
-                if ($request->boolean('without_red', true)) {
-                    $query->whereDoesntHave('marks', fn ($q) => $q->where('color','red')->whereNull('resolved_at'));
+                $withoutRed = $request->boolean('without_red', true);
+                $baseQuery = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $request->user())
+                    ->when($data['template_id'] ?? null, fn ($q, $tid) => $q->where('template_id', $tid));
+                $query = (clone $baseQuery)
+                    ->whereIn('status', $withoutRed ? ['approved'] : ['approved', 'needs_review']);
+                if ($withoutRed) {
+                    $query->whereDoesntHave('marks', fn ($q) => $q->where('color', 'red')->whereNull('resolved_at'));
                 }
                 $forms = ($data['scope'] === 'batch' ? $query->where('batch_id', $data['batch_id']) : $query->whereIn('id', $ids))
                     ->orderBy('id')->lockForUpdate()->get();
-                abort_if($forms->isEmpty() || ($data['scope'] !== 'batch' && $forms->count() !== count($ids)), 422, 'Có phiếu chưa đủ điều kiện xuất.');
+                if ($forms->isEmpty() || ($data['scope'] !== 'batch' && $forms->count() !== count($ids))) {
+                    $message = 'Có phiếu chưa đủ điều kiện xuất.';
+                    if ($withoutRed) {
+                        $redCheckQuery = (clone $baseQuery)
+                            ->whereIn('status', ['approved', 'needs_review'])
+                            ->whereDoesntHave('fields', fn ($q) => $q->where('status', '!=', 'approved'))
+                            ->whereHas('marks', fn ($q) => $q->where('color', 'red')->whereNull('resolved_at'));
+                        $hasBlockedRed = ($data['scope'] === 'batch'
+                            ? $redCheckQuery->where('batch_id', $data['batch_id'])
+                            : $redCheckQuery->whereIn('id', $ids))->exists();
+                        if ($hasBlockedRed) {
+                            $message = 'Phiếu đang chọn còn dấu đỏ chưa xử lý. Hãy đóng dấu đỏ trong phiếu hoặc bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ” để xuất.';
+                        }
+                    }
+
+                    return $this->rejectExport($request, $message);
+                }
                 $pii = $this->permissions->canViewPii($request->user());
                 $records = $forms->map(fn ($f) => $export->capture($f, $pii && (bool) array_diff($formats, ['knowledge','knowledge_files']), $request->boolean('with_marks')));
                 $files = $export->files($records, $formats);
@@ -171,7 +209,21 @@ class OcrExportController extends Controller
                 return $files ? $export->download($files) : back()->with('success', 'Đã cập nhật tài liệu và các đoạn tri thức.');
             });
         } catch (OcrServiceException $e) {
-            return back()->with('error', $e->getMessage());
+            return $this->rejectExport($request, $e->getMessage());
+        } catch (HttpException $e) {
+            if (! $request->expectsJson() && $e->getStatusCode() === 422) {
+                return back()->withInput()->with('error', $e->getMessage() ?: 'Có phiếu chưa đủ điều kiện xuất.');
+            }
+            throw $e;
         }
+    }
+
+    private function rejectExport(Request $request, string $message)
+    {
+        if ($request->expectsJson()) {
+            abort(422, $message);
+        }
+
+        return back()->withInput()->with('error', $message);
     }
 }

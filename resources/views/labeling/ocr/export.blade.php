@@ -48,10 +48,21 @@
                     </label>
                 </div>
 
+                @php
+                    $selectedFormIds = array_map('strval', (array) old('form_ids', request()->filled('form') ? [request('form')] : []));
+                @endphp
                 <label id="ocr-form-choice">Phiếu đã duyệt
                     <select name="form_ids[]" class="form-select" multiple>
                         @foreach ($formChoices as $choice)
-                            <option value="{{ $choice->id }}" @selected(request('form') == $choice->id)>{{ $choice->code ?: '#'.$choice->id }}</option>
+                            @php
+                                $openRed = (int) ($choice->open_red_marks ?? 0);
+                            @endphp
+                            <option value="{{ $choice->id }}"
+                                data-open-red="{{ $openRed }}"
+                                data-status="{{ $choice->status }}"
+                                @selected(in_array((string) $choice->id, $selectedFormIds, true))>
+                                {{ $choice->code ?: '#'.$choice->id }}{{ $openRed > 0 ? ' (còn ' . $openRed . ' dấu đỏ)' : '' }}
+                            </option>
                         @endforeach
                     </select>
                 </label>
@@ -86,7 +97,18 @@
                 @endif
                 <label id="ocr-batch-choice" hidden>Đợt nhập
                     <select name="batch_id" class="form-select">
-                        @foreach ($batches as $batch)<option value="{{ $batch->id }}">{{ $batch->name }}</option>@endforeach
+                        @foreach ($batches as $batch)
+                            @php
+                                $eligibleClean = (int) ($batch->eligible_without_red ?? 0);
+                                $totalExportable = (int) ($batch->total_exportable ?? 0);
+                            @endphp
+                            <option value="{{ $batch->id }}"
+                                data-eligible-without-red="{{ $eligibleClean }}"
+                                data-total-exportable="{{ $totalExportable }}"
+                                @selected((string) old('batch_id') === (string) $batch->id)>
+                                {{ $batch->name }}{{ $eligibleClean === 0 && $totalExportable > 0 ? ' (chỉ có phiếu còn dấu đỏ)' : '' }}
+                            </option>
+                        @endforeach
                     </select>
                 </label>
                 <!-- Lọc theo mẫu phiếu -->
@@ -172,13 +194,15 @@
                 <!-- Tùy chọn lọc -->
                 <div class="d-flex flex-column gap-2">
                     <label class="d-flex align-items-center gap-2 mb-0">
-                        <input type="hidden" name="without_red" value="0"><input type="checkbox" name="without_red" value="1" class="form-check-input mt-0" checked>
+                        <input type="hidden" name="without_red" value="0">
+                        <input type="checkbox" name="without_red" id="ocr-without-red-check" value="1" class="form-check-input mt-0" @checked((string) old('without_red', '1') === '1')>
                         <span>Chỉ lấy phiếu không còn dấu đỏ</span>
                     </label>
                     <label class="d-flex align-items-center gap-2 mb-0">
-                        <input type="checkbox" name="with_marks" value="1" class="form-check-input mt-0">
+                        <input type="checkbox" name="with_marks" value="1" class="form-check-input mt-0" @checked((bool) old('with_marks', false))>
                         <span>Kèm ghi chú và dấu màu</span>
                     </label>
+                    <div id="ocr-export-block-hint" class="small text-danger fw-semibold d-none" role="status"></div>
                 </div>
 
                 <div class="mt-auto pt-3 border-top d-flex flex-wrap justify-content-between align-items-center gap-2"
@@ -245,50 +269,95 @@
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             const scopePills = document.querySelectorAll('#ocr-export-scopes .ocr-scope-pill');
-            function updateScope() {
-                const scope = document.querySelector('[name="scope"]:checked').value;
-                const forms = document.querySelector('#ocr-form-choice select');
-                forms.multiple = scope === 'selected';
-                forms.disabled = scope === 'batch';
-                forms.required = !forms.disabled;
-                document.querySelector('#ocr-form-choice').hidden = forms.disabled;
-                document.querySelector('#ocr-batch-choice').hidden = !forms.disabled;
-                scopePills.forEach(p => p.classList.toggle('is-selected', p.querySelector('input').checked));
-            }
-            scopePills.forEach(p => p.addEventListener('change', updateScope));
-            updateScope();
+            const formsSelect = document.querySelector('#ocr-form-choice select');
+            const batchSelect = document.querySelector('#ocr-batch-choice select');
+            const withoutRedCheck = document.getElementById('ocr-without-red-check');
+            const kbSelect = document.getElementById('ocr-export-kb');
+            const blockHint = document.getElementById('ocr-export-block-hint');
             const formatCards = document.querySelectorAll('.ocr-format-card');
             const submitBtn = document.getElementById('ocr-export-submit-btn');
 
-            function updateFormatSelection() {
-                let count = 0;
+            function updateExportButtonState() {
+                let formatCount = 0;
+                let needsKnowledgeBase = false;
                 formatCards.forEach(function (card) {
                     const cb = card.querySelector('.ocr-format-check');
                     if (cb && cb.checked) {
                         card.classList.add('is-selected');
-                        count++;
+                        formatCount++;
+                        if (cb.value === 'knowledge') needsKnowledgeBase = true;
                     } else {
                         card.classList.remove('is-selected');
                     }
                 });
+
+                const scope = document.querySelector('[name="scope"]:checked')?.value || 'single';
+                const filterRed = Boolean(withoutRedCheck && withoutRedCheck.checked);
+                let blockBtnText = null;
+                let blockReason = '';
+
+                if (formatCount === 0) {
+                    blockBtnText = 'Chọn ít nhất 1 định dạng';
+                } else if (needsKnowledgeBase && (!kbSelect || !kbSelect.value)) {
+                    blockBtnText = 'Chưa có Kho tri thức đích';
+                    blockReason = 'Vui lòng tạo/kích hoạt Kho tri thức RAG đích trước khi chọn nạp Kho tri thức.';
+                } else if (scope === 'batch') {
+                    const opt = batchSelect?.selectedOptions?.[0] || null;
+                    if (!opt || !opt.value) {
+                        blockBtnText = 'Chưa có đợt đủ điều kiện xuất';
+                    } else if (filterRed && Number(opt.dataset.eligibleWithoutRed || '0') === 0) {
+                        blockBtnText = 'Đợt còn dấu đỏ — xử lý hoặc bỏ lọc';
+                        blockReason = 'Các phiếu đã duyệt trong đợt này vẫn còn dấu đỏ. Hãy đóng dấu đỏ hoặc bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ”.';
+                    }
+                } else {
+                    const selectedOpts = Array.from(formsSelect?.selectedOptions || []).filter(o => o.value);
+                    if (selectedOpts.length === 0) {
+                        blockBtnText = formsSelect && formsSelect.options.length > 0
+                            ? 'Chọn ít nhất 1 phiếu'
+                            : 'Chưa có phiếu đủ điều kiện xuất';
+                    } else if (filterRed && selectedOpts.some(o => Number(o.dataset.openRed || '0') > 0 || o.dataset.status !== 'approved')) {
+                        blockBtnText = 'Phiếu còn dấu đỏ — xử lý hoặc bỏ lọc';
+                        blockReason = 'Phiếu đang chọn còn dấu đỏ chưa xử lý. Hãy đóng dấu đỏ trong phiếu hoặc bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ” để mở khóa nút Xuất.';
+                    }
+                }
+
+                if (blockHint) {
+                    blockHint.textContent = blockReason;
+                    blockHint.classList.toggle('d-none', !blockReason);
+                }
+
                 if (submitBtn) {
-                    submitBtn.disabled = count === 0;
+                    submitBtn.disabled = blockBtnText !== null;
                     const span = submitBtn.querySelector('span');
                     if (span) {
-                        span.textContent = count > 0
-                            ? `Xuất ${count} định dạng`
-                            : 'Chọn ít nhất 1 định dạng';
+                        span.textContent = blockBtnText || `Xuất ${formatCount} định dạng`;
                     }
                 }
             }
 
+            function updateScope() {
+                const scope = document.querySelector('[name="scope"]:checked').value;
+                formsSelect.multiple = scope === 'selected';
+                formsSelect.disabled = scope === 'batch';
+                formsSelect.required = !formsSelect.disabled;
+                document.querySelector('#ocr-form-choice').hidden = formsSelect.disabled;
+                document.querySelector('#ocr-batch-choice').hidden = !formsSelect.disabled;
+                scopePills.forEach(p => p.classList.toggle('is-selected', p.querySelector('input').checked));
+                updateExportButtonState();
+            }
+
+            scopePills.forEach(p => p.addEventListener('change', updateScope));
+            formsSelect?.addEventListener('change', updateExportButtonState);
+            batchSelect?.addEventListener('change', updateExportButtonState);
+            withoutRedCheck?.addEventListener('change', updateExportButtonState);
+            kbSelect?.addEventListener('change', updateExportButtonState);
             formatCards.forEach(function (card) {
                 const cb = card.querySelector('.ocr-format-check');
                 if (cb) {
-                    cb.addEventListener('change', updateFormatSelection);
+                    cb.addEventListener('change', updateExportButtonState);
                 }
             });
-            updateFormatSelection();
+            updateScope();
         });
     </script>
 @endpush
