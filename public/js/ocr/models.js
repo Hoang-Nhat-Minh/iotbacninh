@@ -152,6 +152,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.querySelectorAll('.ocr-model-switch').forEach(function (cb) {
         cb.addEventListener('change', function () {
+            const labelEl = document.querySelector('[data-status-label="' + cb.dataset.modelId + '"]');
+            if (labelEl) {
+                labelEl.className = 'form-check-label small fw-semibold text-muted';
+                labelEl.textContent = cb.checked ? 'Đang kiểm tra...' : 'Đang tắt...';
+            }
+            cb.classList.remove('is-error');
+            cb.classList.add('is-checking');
             cb.disabled = true;
             cb.form?.submit();
         });
@@ -396,36 +403,72 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    document.querySelectorAll('.ocr-btn-verify-row').forEach(function (btn) {
-        btn.addEventListener('click', async function () {
-            const modelId = Number(btn.dataset.modelId);
-            const badgeEl = document.querySelector('[data-verify-badge="' + modelId + '"]');
-            btn.disabled = true;
+    async function verifyModelRow(modelId, triggerBtn, isAuto) {
+        const badgeEl = document.querySelector('[data-verify-badge="' + modelId + '"]');
+        const switchEl = document.querySelector('.ocr-model-switch[data-model-id="' + modelId + '"]');
+        const labelEl = document.querySelector('[data-status-label="' + modelId + '"]');
+        if (triggerBtn) triggerBtn.disabled = true;
+        if (switchEl && switchEl.checked) {
+            switchEl.classList.remove('is-error');
+            switchEl.classList.add('is-checking');
+        }
+        if (badgeEl) {
+            badgeEl.className = 'small mt-1 text-muted ocr-verify-badge';
+            badgeEl.textContent = 'Đang kiểm tra kết nối...';
+        }
+        try {
+            const data = await postVerifyPayload({ model_id: modelId });
+            syncHealthUi(data.service || {}, !isAuto && !data.service?.ok);
+            const ok = Boolean(data.success);
+            const detailMsg = (!data.service?.ok)
+                ? 'Dịch vụ OCR nội bộ chưa kết nối'
+                : (data.model?.message || (ok ? 'Kết nối OK' : 'Không kết nối được'));
+            const latTxt = data.model?.latency_ms ? (' (' + data.model.latency_ms + 'ms)') : '';
+
+            if (switchEl && switchEl.checked) {
+                switchEl.classList.remove('is-checking');
+                switchEl.classList.toggle('is-error', !ok);
+                if (labelEl) {
+                    labelEl.className = 'form-check-label small fw-semibold ' + (ok ? 'text-success' : 'text-danger');
+                    labelEl.textContent = ok ? 'Đang bật' : 'Lỗi kết nối';
+                }
+            }
+
             if (badgeEl) {
-                badgeEl.className = 'small mt-1 text-muted ocr-verify-badge';
-                badgeEl.textContent = 'Đang kiểm tra...';
+                badgeEl.className = 'small mt-1 ocr-verify-badge ' + (ok ? 'text-success' : 'text-danger');
+                badgeEl.textContent = (ok ? '✓ ' : '✗ ') + (ok && isAuto ? 'Đã kết nối' : detailMsg) + latTxt;
+                badgeEl.title = detailMsg;
             }
-            try {
-                const data = await postVerifyPayload({ model_id: modelId });
-                syncHealthUi(data.service || {}, !data.service?.ok);
-                if (badgeEl) {
-                    const ok = Boolean(data.success);
-                    badgeEl.className = 'small mt-1 ocr-verify-badge ' + (ok ? 'text-success fw-semibold' : 'text-danger');
-                    const detailMsg = (!data.service?.ok)
-                        ? 'Dịch vụ OCR offline'
-                        : (data.model?.message || (ok ? 'Kết nối OK' : 'Thất bại'));
-                    const latTxt = data.model?.latency_ms ? (' (' + data.model.latency_ms + 'ms)') : '';
-                    badgeEl.textContent = (ok ? '✓ ' : '✗ ') + detailMsg + latTxt;
+        } catch (err) {
+            if (switchEl && switchEl.checked) {
+                switchEl.classList.remove('is-checking');
+                switchEl.classList.add('is-error');
+                if (labelEl) {
+                    labelEl.className = 'form-check-label small fw-semibold text-danger';
+                    labelEl.textContent = 'Lỗi kết nối';
                 }
-            } catch (err) {
-                if (badgeEl) {
-                    badgeEl.className = 'small mt-1 text-danger ocr-verify-badge';
-                    badgeEl.textContent = '✗ ' + (err.message || 'Lỗi kiểm tra');
-                }
-            } finally {
-                btn.disabled = false;
             }
+            if (badgeEl) {
+                badgeEl.className = 'small mt-1 text-danger ocr-verify-badge';
+                badgeEl.textContent = '✗ ' + (err.message || 'Lỗi kiểm tra kết nối');
+            }
+        } finally {
+            if (triggerBtn) triggerBtn.disabled = false;
+        }
+    }
+
+    document.querySelectorAll('.ocr-btn-verify-row').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            verifyModelRow(Number(btn.dataset.modelId), btn, false);
         });
+    });
+
+    // Tự động kiểm tra kết nối các mô hình Local đang bật khi mở trang để báo lỗi thật ngay lập tức
+    document.querySelectorAll('.ocr-model-switch[data-auto-verify="1"]').forEach(function (sw) {
+        const modelId = Number(sw.dataset.modelId);
+        if (modelId > 0) {
+            verifyModelRow(modelId, null, true);
+        }
     });
 
     // Modal Thử Nghiệm OCR

@@ -107,8 +107,8 @@
                     <thead>
                         <tr>
                             <th>Mô hình</th>
-                            <th style="width: 210px;">API Key</th>
-                            <th style="width: 160px;">Trạng thái</th>
+                            <th style="width: 190px;">API Key</th>
+                            <th style="width: 245px;">Trạng thái</th>
                             <th class="text-end" style="width: 190px;">Thao tác</th>
                         </tr>
                     </thead>
@@ -162,6 +162,12 @@
                                     </div>
                                 </td>
                                 <td>
+                                    @php
+                                        $hasEffectiveKey = (bool) $model->masked_secret
+                                            || ($model->provider === 'llamaparse' && $hasEnvLlamaKey);
+                                        $autoVerifyLocal = $model->enabled && $model->kind === 'local';
+                                        $missingOnlineKey = $model->enabled && $model->kind === 'online' && ! $hasEffectiveKey;
+                                    @endphp
                                     @if ($model->masked_secret)
                                         <span class="mono text-body">{{ $model->masked_secret }}</span>
                                     @elseif ($model->provider === 'llamaparse' && $hasEnvLlamaKey)
@@ -171,7 +177,6 @@
                                     @else
                                         <span class="ocr-badge ocr-badge-needs_review">Chưa có key</span>
                                     @endif
-                                    <div class="small mt-1 ocr-verify-badge d-none" data-verify-badge="{{ $model->id }}"></div>
                                 </td>
                                 <td>
                                     <form action="{{ route('labeler.ocr.models.update', $model) }}" method="POST" class="m-0">
@@ -179,19 +184,38 @@
                                         @method('PUT')
                                         <input type="hidden" name="toggle_enabled" value="1">
                                         <div class="form-check form-switch m-0 d-inline-flex align-items-center gap-2">
-                                            <input class="form-check-input ocr-model-switch"
+                                            <input class="form-check-input ocr-model-switch {{ $autoVerifyLocal ? 'is-checking' : '' }} {{ $missingOnlineKey ? 'is-error' : '' }}"
                                                 type="checkbox"
                                                 role="switch"
                                                 id="ocr-model-switch-{{ $model->id }}"
+                                                data-model-id="{{ $model->id }}"
+                                                data-model-kind="{{ $model->kind }}"
+                                                data-auto-verify="{{ $autoVerifyLocal ? '1' : '0' }}"
                                                 aria-label="{{ $model->enabled ? 'Tắt' : 'Bật' }} mô hình {{ $model->name }}"
                                                 @checked($model->enabled)>
-                                            <label class="form-check-label small fw-semibold {{ $model->enabled ? 'text-success' : 'text-muted' }}"
+                                            <label class="form-check-label small fw-semibold {{ $missingOnlineKey ? 'text-danger' : (($model->enabled && ! $autoVerifyLocal) ? 'text-success' : 'text-muted') }}"
                                                 for="ocr-model-switch-{{ $model->id }}"
+                                                data-status-label="{{ $model->id }}"
                                                 style="cursor: pointer;">
-                                                {{ $model->enabled ? 'Đang bật' : 'Đang tắt' }}
+                                                @if ($missingOnlineKey)
+                                                    Lỗi: Thiếu key
+                                                @elseif ($autoVerifyLocal)
+                                                    Đang kiểm tra...
+                                                @else
+                                                    {{ $model->enabled ? 'Đang bật' : 'Đang tắt' }}
+                                                @endif
                                             </label>
                                         </div>
                                     </form>
+                                    <div class="small mt-1 ocr-verify-badge {{ ($autoVerifyLocal || $missingOnlineKey) ? ($missingOnlineKey ? 'text-danger' : 'text-muted') : 'd-none' }}"
+                                        style="max-width: 240px; line-height: 1.35;"
+                                        data-verify-badge="{{ $model->id }}">
+                                        @if ($missingOnlineKey)
+                                            ✗ Chưa thiết lập API key
+                                        @elseif ($autoVerifyLocal)
+                                            Đang kiểm tra kết nối...
+                                        @endif
+                                    </div>
                                 </td>
                                 <td class="text-end text-nowrap">
                                     <div class="d-inline-flex align-items-center justify-content-end gap-1">
