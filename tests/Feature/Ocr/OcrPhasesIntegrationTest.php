@@ -565,4 +565,47 @@ class OcrPhasesIntegrationTest extends TestCase
             ->assertJsonPath('field.value', '');
         $this->assertSame('', $field->fresh()->value);
     }
+
+    public function test_export_marks_red_forms_in_ui_and_redirects_html_submit_with_friendly_error(): void
+    {
+        $field = $this->form->fields()->where('field_key', 'fruit')->firstOrFail();
+        $this->form->marks()->create([
+            'field_id' => $field->id,
+            'color' => 'red',
+            'created_by' => $this->manager->id,
+        ]);
+        $this->form->update(['status' => 'needs_review']);
+
+        // 1. Trang xuất đánh dấu rõ phiếu còn dấu đỏ trong dropdown để JS khóa nút Xuất khi đang bật lọc dấu đỏ
+        $this->actingAs($this->admin)
+            ->get('/labeler/ocr/export?form=' . $this->form->id)
+            ->assertOk()
+            ->assertSee('data-open-red="1"', false)
+            ->assertSee('(còn 1 dấu đỏ)')
+            ->assertSee('id="ocr-without-red-check"', false)
+            ->assertSee('id="ocr-export-block-hint"', false);
+
+        // 2. Submit HTML form khi vẫn bật without_red=1 -> redirect về trang kèm flash error dễ hiểu (không bung trang lỗi Symfony 422)
+        $payload = [
+            'scope' => 'single',
+            'form_ids' => [$this->form->id],
+            'formats' => ['json'],
+            'without_red' => '1',
+        ];
+        $this->actingAs($this->admin)
+            ->from('/labeler/ocr/export?form=' . $this->form->id)
+            ->post('/labeler/ocr/export/generate', $payload)
+            ->assertRedirect('/labeler/ocr/export?form=' . $this->form->id)
+            ->assertSessionHas('error', fn ($msg) => str_contains((string) $msg, 'còn dấu đỏ chưa xử lý'));
+
+        // 3. Request JSON vẫn giữ HTTP 422 cho API caller
+        $this->actingAs($this->admin)
+            ->postJson('/labeler/ocr/export/generate', $payload)
+            ->assertUnprocessable();
+
+        // 4. Bỏ lọc dấu đỏ (without_red=0) -> xuất thành công bình thường
+        $this->actingAs($this->admin)
+            ->post('/labeler/ocr/export/generate', array_merge($payload, ['without_red' => '0']))
+            ->assertOk();
+    }
 }
