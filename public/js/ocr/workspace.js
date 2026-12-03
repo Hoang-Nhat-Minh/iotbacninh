@@ -878,11 +878,21 @@ document.addEventListener('DOMContentLoaded', function () {
         return Array.from(indices);
     }
 
+    function isValidDeltaForText(delta, expectedText) {
+        if (!delta || !Array.isArray(delta.ops) || delta.ops.length === 0) return false;
+        let joined = '';
+        for (const op of delta.ops) {
+            if (!op || typeof op.insert !== 'string') return false;
+            joined += op.insert;
+        }
+        return joined.replace(/\n$/, '').normalize('NFC') === expectedText.normalize('NFC');
+    }
+
     function buildInitialDelta(field) {
-        if (field.value_delta && Array.isArray(field.value_delta.ops)) {
+        const text = String(field.value ?? field.ocr_text ?? '');
+        if (isValidDeltaForText(field.value_delta, text)) {
             return field.value_delta;
         }
-        const text = String(field.value ?? field.ocr_text ?? '');
         const words = Array.isArray(field.words) ? field.words : [];
         if (!text || words.length === 0) {
             return { ops: [{ insert: text }] };
@@ -1555,9 +1565,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (source !== 'user' || collab) return;
                     const sel = q.getSelection();
                     if (sel) {
-                        // Xoá gạch chân vàng quanh vị trí người dùng vừa sửa
+                        // Chỉ xoá gạch chân vàng nếu vị trí vừa sửa đang có lowconf (tránh đụng DOM khi gõ tiếng Việt)
                         const start = Math.max(0, sel.index - 1);
-                        q.formatText(start, 2, 'lowconf', false, 'api');
+                        if (q.getFormat(start, 2).lowconf) {
+                            q.formatText(start, 2, 'lowconf', false, 'api');
+                        }
                     }
                     scheduleFieldSave(field.id, q);
                 });
