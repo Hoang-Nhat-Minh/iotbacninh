@@ -1180,4 +1180,85 @@ class OcrPhase1BModelsTest extends TestCase
             ->assertOk();
         $this->assertDatabaseMissing('label_ocr_models', ['id' => $local->id]);
     }
+
+    public function test_enabling_local_or_online_model_verifies_connectivity_and_reports_error_when_unreachable(): void
+    {
+        Storage::fake('ocr');
+        config(['services.ocr.llama_cloud_api_key' => '']);
+        $this->seed(OcrModelSeeder::class);
+        $admin = $this->createUserWithRole('admin', 'Quản trị Check Local', '9103');
+
+        $local = LabelOcrModel::where('kind', 'local')->firstOrFail();
+        $gemini = LabelOcrModel::where('provider', 'openai_compatible')->firstOrFail();
+
+        // Khi Local đang bật sẵn trong DB, trang /models hiển thị trạng thái chờ kiểm tra (data-auto-verify="1")
+        $failVerify = [
+            'ok' => false,
+            'latency_ms' => 2,
+            'message' => 'Không kết nối được tới http://127.0.0.1:8000/v1: Connection refused',
+        ];
+        Http::fake([
+            '*/v1/health' => Http::response(['status' => 'ok'], 200),
+            '*/v1/models/verify' => Http::sequence()
+                ->push($failVerify, 200)
+                ->push($failVerify, 200)
+                ->push($failVerify, 200)
+                ->push([
+                    'ok' => true,
+                    'latency_ms' => 14,
+                    'message' => "Kết nối thành công tới model 'PaddleOCR-VL'.",
+                ], 200),
+        ]);
+
+        $this->actingAs($admin)
+            ->get('/labeler/ocr/models')
+            ->assertOk()
+            ->assertSee('data-auto-verify="1"', false)
+            ->assertSee('Đang kiểm tra...');
+
+        // Tắt Local trước để test luồng bật lại
+        $local->update(['enabled' => false]);
+
+        // 1. Khi endpoint Local không kết nối được -> chặn bật và báo lỗi rõ
+        $this->actingAs($admin)
+            ->putJson("/labeler/ocr/models/{$local->id}", ['toggle_enabled' => 1])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+        $this->assertFalse($local->fresh()->enabled);
+
+        $this->actingAs($admin)
+            ->put("/labeler/ocr/models/{$local->id}", ['toggle_enabled' => 1])
+            ->assertRedirect(route('labeler.ocr.models.index'))
+            ->assertSessionHas('error');
+        $this->assertFalse($local->fresh()->enabled);
+
+        // 2. Lưu form Sửa Local với enabled=1 khi server chết -> vẫn lưu cấu hình nhưng giữ tắt và báo lỗi
+        $this->actingAs($admin)
+            ->put("/labeler/ocr/models/{$local->id}", [
+                'name' => 'PaddleOCR-VL Local',
+                'kind' => 'local',
+                'provider' => 'local_openai',
+                'endpoint' => 'http://127.0.0.1:8000/v1',
+                'model_name' => 'PaddleOCR-VL',
+                'enabled' => 1,
+            ])
+            ->assertRedirect(route('labeler.ocr.models.index'))
+            ->assertSessionHas('error');
+        $this->assertSame('PaddleOCR-VL Local', $local->fresh()->name);
+        $this->assertFalse($local->fresh()->enabled);
+
+        // 3. Bật mô hình Online chưa có API key -> chặn bật và báo lỗi thiếu key
+        $this->actingAs($admin)
+            ->putJson("/labeler/ocr/models/{$gemini->id}", ['toggle_enabled' => 1])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+        $this->assertFalse($gemini->fresh()->enabled);
+
+        // 4. Khi endpoint Local kết nối thành công -> cho phép bật
+        $this->actingAs($admin)
+            ->putJson("/labeler/ocr/models/{$local->id}", ['toggle_enabled' => 1])
+            ->assertOk()
+            ->assertJsonPath('model.enabled', true);
+        $this->assertTrue($local->fresh()->enabled);
+    }
 }

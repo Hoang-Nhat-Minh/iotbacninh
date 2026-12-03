@@ -69,7 +69,7 @@ class OcrModelController extends Controller
         $config = $this->buildConfig($validated);
 
         $fallbackId = isset($validated['fallback_model_id']) ? (int) $validated['fallback_model_id'] : null;
-        $model = LabelOcrModel::create([
+        $model = new LabelOcrModel([
             'name' => trim($validated['name']),
             'kind' => $validated['kind'],
             'provider' => $validated['provider'],
@@ -81,11 +81,32 @@ class OcrModelController extends Controller
             'created_by' => Auth::id(),
         ]);
 
+        $connectWarning = null;
+        if ($model->kind === 'local' && $model->enabled) {
+            $connectError = $this->probeModelConnectivity($model);
+            if ($connectError !== null) {
+                $msg = "Không thể bật \"{$model->name}\": {$connectError}";
+                if ($request->expectsJson()) {
+                    return response()->json(['success' => false, 'message' => $msg], 422);
+                }
+                $model->enabled = false;
+                $connectWarning = "Đã thêm cấu hình \"{$model->name}\", nhưng chưa thể bật vì lỗi kết nối: {$connectError}";
+            }
+        }
+
+        $model->save();
+
         if ($request->expectsJson()) {
             return response()->json([
                 'success' => true,
                 'model' => $this->serializeModel($model),
             ], 201);
+        }
+
+        if ($connectWarning !== null) {
+            return redirect()
+                ->route('labeler.ocr.models.index')
+                ->with('error', $connectWarning);
         }
 
         return redirect()
@@ -96,17 +117,35 @@ class OcrModelController extends Controller
     public function update(Request $request, LabelOcrModel $model)
     {
         if ($request->boolean('toggle_enabled')) {
-            $model->enabled = ! $model->enabled;
+            $willEnable = ! $model->enabled;
+            if ($willEnable) {
+                $connectError = $this->probeModelConnectivity($model);
+                if ($connectError !== null) {
+                    $msg = "Không thể bật \"{$model->name}\": {$connectError}";
+
+                    return $request->expectsJson()
+                        ? response()->json(['success' => false, 'message' => $msg], 422)
+                        : redirect()->route('labeler.ocr.models.index')->with('error', $msg);
+                }
+            }
+
+            $model->enabled = $willEnable;
             $model->save();
 
-            $stateTxt = $model->enabled ? 'đã bật' : 'đã tắt';
             if ($request->expectsJson()) {
                 return response()->json(['success' => true, 'model' => $this->serializeModel($model)]);
             }
 
+            $msg = $willEnable
+                ? "Đã kết nối thành công và bật mô hình \"{$model->name}\"."
+                : "Mô hình \"{$model->name}\" đã tắt.";
+            if ($willEnable && $model->kind === 'online' && ! $this->modelService->isOnlineAllowed()) {
+                $msg .= ' Lưu ý: công tắc "Cho phép Online" ở góc trên đang tắt.';
+            }
+
             return redirect()
                 ->route('labeler.ocr.models.index')
-                ->with('success', "Mô hình \"{$model->name}\" {$stateTxt}.");
+                ->with('success', $msg);
         }
 
         $validated = $this->validateModel($request);
@@ -144,6 +183,19 @@ class OcrModelController extends Controller
             $model->secret = trim((string) $validated['secret']);
         }
 
+        $connectWarning = null;
+        if ($model->kind === 'local' && $model->enabled) {
+            $connectError = $this->probeModelConnectivity($model);
+            if ($connectError !== null) {
+                $msg = "Không thể bật \"{$model->name}\": {$connectError}";
+                if ($request->expectsJson()) {
+                    return response()->json(['success' => false, 'message' => $msg], 422);
+                }
+                $model->enabled = false;
+                $connectWarning = "Đã lưu cấu hình \"{$model->name}\", nhưng chưa thể bật vì lỗi kết nối: {$connectError}";
+            }
+        }
+
         $model->save();
 
         if ($request->expectsJson()) {
@@ -151,6 +203,12 @@ class OcrModelController extends Controller
                 'success' => true,
                 'model' => $this->serializeModel($model),
             ]);
+        }
+
+        if ($connectWarning !== null) {
+            return redirect()
+                ->route('labeler.ocr.models.index')
+                ->with('error', $connectWarning);
         }
 
         return redirect()
@@ -301,7 +359,7 @@ class OcrModelController extends Controller
                 'model' => [
                     'ok' => false,
                     'skipped' => true,
-                    'message' => 'Chưa thể kiểm tra API key vì dịch vụ OCR nội bộ chưa kết nối.',
+                    'message' => 'Chưa thể kiểm tra mô hình vì dịch vụ OCR nội bộ chưa kết nối.',
                 ],
                 'warning' => null,
             ]);
@@ -483,5 +541,35 @@ class OcrModelController extends Controller
             'fallback_model_id' => $model->fallback_model_id,
             'rate_limit_per_min' => $model->rate_limit_per_min,
         ];
+    }
+
+    /**
+     * Kiểm tra kết nối thật tới dịch vụ OCR & endpoint/API key của mô hình trước khi cho phép bật.
+     * Trả về null nếu sẵn sàng, hoặc chuỗi lỗi tiếng Việt nếu không kết nối được.
+     */
+    private function probeModelConnectivity(LabelOcrModel $model): ?string
+    {
+        if (in_array($model->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($model)) {
+            return 'Chưa thiết lập API key cho mô hình này. Hãy bấm Sửa để nhập API key trước khi bật.';
+        }
+
+        $service = $this->client->diagnoseHealth();
+        if (! ($service['ok'] ?? false)) {
+            $reason = $service['error'] ?? ($service['base_url'] ?? 'Không thể kết nối');
+
+            return "Dịch vụ OCR nội bộ chưa kết nối ({$reason}).";
+        }
+
+        try {
+            $verifyRes = $this->client->verifyModel($this->modelService->buildServiceConfig($model));
+        } catch (OcrServiceException $e) {
+            return $e->getMessage();
+        }
+
+        if (! ($verifyRes['ok'] ?? false)) {
+            return (string) ($verifyRes['message'] ?? 'Không kết nối được tới mô hình.');
+        }
+
+        return null;
     }
 }
