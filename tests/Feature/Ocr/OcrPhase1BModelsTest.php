@@ -1147,4 +1147,37 @@ class OcrPhase1BModelsTest extends TestCase
             ->assertSee('ocr-chip-row')
             ->assertSee('PaddleOCR-VL');
     }
+
+    public function test_admin_can_disable_or_delete_last_local_model_and_default_falls_back_to_online(): void
+    {
+        Storage::fake('ocr');
+        config(['services.ocr.llama_cloud_api_key' => '']);
+        $this->seed(OcrModelSeeder::class);
+        $admin = $this->createUserWithRole('admin', 'Quản trị Online Only', '9102');
+
+        $local = LabelOcrModel::where('kind', 'local')->firstOrFail();
+        $llama = LabelOcrModel::where('provider', 'llamaparse')->firstOrFail();
+        $llama->update(['secret' => 'llx-demo-key-9999', 'enabled' => true]);
+
+        $this->actingAs($admin)
+            ->postJson('/labeler/ocr/models/toggle-online', ['allow' => true])
+            ->assertOk();
+
+        // Admin có thể tắt mô hình Local cuối cùng mà không bị chặn bởi ràng buộc PII
+        $this->actingAs($admin)
+            ->putJson("/labeler/ocr/models/{$local->id}", ['toggle_enabled' => 1])
+            ->assertOk()
+            ->assertJsonPath('model.enabled', false);
+
+        // Khi không còn Local đang bật, resolveDefaultModel tự chọn mô hình Online khả dụng có API key
+        $resolved = app(\App\Services\Ocr\OcrModelService::class)->resolveDefaultModel('b1');
+        $this->assertNotNull($resolved);
+        $this->assertSame($llama->id, $resolved->id);
+
+        // Admin cũng có thể xóa mô hình Local cuối cùng nếu chỉ dùng Online
+        $this->actingAs($admin)
+            ->deleteJson("/labeler/ocr/models/{$local->id}")
+            ->assertOk();
+        $this->assertDatabaseMissing('label_ocr_models', ['id' => $local->id]);
+    }
 }

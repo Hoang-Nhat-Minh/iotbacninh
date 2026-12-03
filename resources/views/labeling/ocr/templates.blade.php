@@ -84,7 +84,7 @@
                     @csrf
                     <label class="small text-muted text-nowrap mb-0" for="ocr-freeform-model-select">Mô hình mặc định:</label>
                     <select id="ocr-freeform-model-select" name="model_id" class="form-select form-select-sm" style="min-width: 240px;">
-                        <option value="">-- Tự chọn Local mặc định --</option>
+                        <option value="">-- Tự chọn mô hình đang bật --</option>
                         @foreach ($allModels as $m)
                             <option value="{{ $m->id }}" {{ (int) ($freeformDefaultModelId ?? 0) === (int) $m->id ? 'selected' : '' }}>
                                 [{{ $m->kind === 'online' ? 'Online' : 'Local' }}] {{ $m->name }}{{ $m->enabled ? '' : ' (Đang tắt)' }}
@@ -255,7 +255,7 @@
                             <div class="col-md-7">
                                 <label class="form-label" for="ocr-tpl-default-model">Mô hình OCR mặc định cho loại phiếu này</label>
                                 <select id="ocr-tpl-default-model" name="default_model_id" class="form-select">
-                                    <option value="">-- Tự chọn Local mặc định --</option>
+                                    <option value="">-- Tự chọn mô hình đang bật --</option>
                                     @foreach ($allModels as $m)
                                         <option value="{{ $m->id }}">
                                             [{{ $m->kind === 'online' ? 'Online' : 'Local' }}] {{ $m->name }}{{ $m->enabled ? '' : ' (Đang tắt)' }}

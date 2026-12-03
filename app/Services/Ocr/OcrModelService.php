@@ -178,7 +178,23 @@ class OcrModelService
             }
         }
 
-        return $this->resolveFallbackLocalModel();
+        $localFallback = $this->resolveFallbackLocalModel();
+        if ($localFallback !== null) {
+            return $localFallback;
+        }
+
+        if ($this->isOnlineAllowed()) {
+            $onlineModels = LabelOcrModel::query()
+                ->where('enabled', true)
+                ->where('kind', 'online')
+                ->orderBy('id')
+                ->get();
+
+            return $onlineModels->first(fn (LabelOcrModel $m) => $this->hasApiKey($m))
+                ?? $onlineModels->first();
+        }
+
+        return null;
     }
 
     public function resolveFallbackLocalModel(?LabelOcrModel $model = null): ?LabelOcrModel
