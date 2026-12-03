@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Labeling\Ocr;
 use App\Http\Controllers\Controller;
 use App\Models\Labeling\Ocr\LabelOcrModel;
 use App\Models\Labeling\Ocr\LabelOcrModelDefault;
-use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Models\Labeling\Ocr\LabelOcrUsage;
 use App\Services\Ocr\OcrModelService;
 use App\Services\Ocr\OcrServiceClient;
@@ -52,29 +51,15 @@ class OcrModelController extends Controller
         $serviceHealth = $this->client->diagnoseHealth();
         $serviceHealthy = (bool) ($serviceHealth['ok'] ?? false);
 
-        $templates = LabelOcrTemplate::query()
-            ->orderBy('template_id')
-            ->orderByDesc('id')
-            ->get(['id', 'template_id', 'version', 'title', 'kind'])
-            ->unique('template_id')
-            ->values();
-
-        $defaults = LabelOcrModelDefault::all()->keyBy(
-            fn (LabelOcrModelDefault $d) => $d->template_id . ':' . $d->field_type
-        );
-
         return view('labeling.ocr.models', compact(
             'models',
-            'allModelsList',
             'localModels',
             'todayUsage',
             'allowOnline',
             'serviceHealth',
             'serviceHealthy',
             'kind',
-            'kindCounts',
-            'templates',
-            'defaults'
+            'kindCounts'
         ));
     }
 

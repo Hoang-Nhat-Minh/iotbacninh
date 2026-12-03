@@ -1117,4 +1117,34 @@ class OcrPhase1BModelsTest extends TestCase
         $this->assertFalse($modelService->hasApiKey($customLlama));
         $this->assertNull($modelService->buildServiceConfig($customLlama)['secret']);
     }
+
+    public function test_models_index_renders_streamlined_ui_and_conditional_kind_filter(): void
+    {
+        Storage::fake('ocr');
+        config(['services.ocr.llama_cloud_api_key' => '']);
+        $this->seed(OcrModelSeeder::class);
+        $admin = $this->createUserWithRole('admin', 'Quản trị UI', '9101');
+        Http::fake(['*/v1/health' => Http::response(['status' => 'ok'], 200)]);
+
+        // Với 3 mô hình mặc định: giao diện tinh gọn không hiện ma trận 21 dropdown, nút trùng lặp hay thanh lọc thừa
+        $this->actingAs($admin)
+            ->get('/labeler/ocr/models')
+            ->assertOk()
+            ->assertSee('Không cần')
+            ->assertSee('Chưa có key')
+            ->assertSee('Cấu hình tại Mẫu phiếu')
+            ->assertSee(route('labeler.ocr.templates.index'))
+            ->assertDontSee('ocr-btn-quick-gemini')
+            ->assertDontSee('ocr-btn-quick-llama')
+            ->assertDontSee('ocr-btn-compare-models')
+            ->assertDontSee('Mô Hình Mặc Định Theo Mẫu Phiếu')
+            ->assertDontSee('ocr-chip-row');
+
+        // Khi đang lọc theo ?kind=local thì hiện thanh lọc để dễ quay về Tất cả
+        $this->actingAs($admin)
+            ->get('/labeler/ocr/models?kind=local')
+            ->assertOk()
+            ->assertSee('ocr-chip-row')
+            ->assertSee('PaddleOCR-VL');
+    }
 }
