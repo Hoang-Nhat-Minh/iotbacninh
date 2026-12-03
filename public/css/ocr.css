@@ -1168,3 +1168,42 @@
     color: var(--ocr-muted);
     text-transform: uppercase;
 }
+
+/* Chỉ báo tự động lưu kiểu Google Docs trên thanh công cụ */
+.ocr-autosave-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ocr-muted);
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ocr-autosave-pill:hover {
+    background: #f1f5f9;
+    border-color: var(--ocr-border);
+}
+
+.ocr-autosave-pill.is-saved {
+    color: var(--ocr-success-text);
+}
+
+.ocr-autosave-pill.is-dirty {
+    background: #fef3c7;
+    border-color: #fcd34d;
+    color: #92400e;
+}
+
+.ocr-autosave-pill.is-error {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #b91c1c;
+    font-weight: 600;
+}
