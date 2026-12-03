@@ -40,18 +40,13 @@ class OcrModelService
 
     public function isOnlineAllowed(): bool
     {
-        $decoded = $this->readSettings();
-        if (array_key_exists('allow_online_models', $decoded)) {
-            return (bool) $decoded['allow_online_models'];
-        }
-
-        return (bool) config('services.ocr.allow_online_models', false);
+        return true;
     }
 
     public function setOnlineAllowed(bool $allowed): void
     {
         $current = $this->readSettings();
-        $current['allow_online_models'] = $allowed;
+        $current['allow_online_models'] = true;
         $this->writeSettings($current);
     }
 
@@ -132,15 +127,7 @@ class OcrModelService
 
     public function isModelUsable(?LabelOcrModel $model): bool
     {
-        if ($model === null || ! $model->enabled) {
-            return false;
-        }
-
-        if ($model->kind === 'online' && ! $this->isOnlineAllowed()) {
-            return false;
-        }
-
-        return true;
+        return $model !== null && $model->enabled;
     }
 
     public function resolveDefaultModel(
@@ -183,18 +170,14 @@ class OcrModelService
             return $localFallback;
         }
 
-        if ($this->isOnlineAllowed()) {
-            $onlineModels = LabelOcrModel::query()
-                ->where('enabled', true)
-                ->where('kind', 'online')
-                ->orderBy('id')
-                ->get();
+        $onlineModels = LabelOcrModel::query()
+            ->where('enabled', true)
+            ->where('kind', 'online')
+            ->orderBy('id')
+            ->get();
 
-            return $onlineModels->first(fn (LabelOcrModel $m) => $this->hasApiKey($m))
-                ?? $onlineModels->first();
-        }
-
-        return null;
+        return $onlineModels->first(fn (LabelOcrModel $m) => $this->hasApiKey($m))
+            ?? $onlineModels->first();
     }
 
     public function resolveFallbackLocalModel(?LabelOcrModel $model = null): ?LabelOcrModel

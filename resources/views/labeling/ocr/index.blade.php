@@ -327,11 +327,9 @@
                         <select id="ocr-upload-model" class="form-select">
                             <option value="" {{ ($uploadDefaults['model_id'] ?? null) === null ? 'selected' : '' }}>Mặc định theo mẫu</option>
                             @foreach ($enabledModels as $m)
-                                @if ($m->kind === 'local' || $allowOnline)
-                                    <option value="{{ $m->id }}" {{ (int) ($uploadDefaults['model_id'] ?? 0) === (int) $m->id ? 'selected' : '' }}>
-                                        [{{ $m->kind === 'online' ? 'Online' : 'Local' }}] {{ $m->name }}
-                                    </option>
-                                @endif
+                                <option value="{{ $m->id }}" {{ (int) ($uploadDefaults['model_id'] ?? 0) === (int) $m->id ? 'selected' : '' }}>
+                                    [{{ $m->kind === 'online' ? 'Online' : 'Local' }}] {{ $m->name }}
+                                </option>
                             @endforeach
                         </select>
                     </div>
