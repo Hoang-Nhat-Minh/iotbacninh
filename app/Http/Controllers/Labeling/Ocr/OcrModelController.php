@@ -96,20 +96,6 @@ class OcrModelController extends Controller
     public function update(Request $request, LabelOcrModel $model)
     {
         if ($request->boolean('toggle_enabled')) {
-            if ($model->enabled && $model->kind === 'local') {
-                $otherLocal = LabelOcrModel::query()
-                    ->where('kind', 'local')
-                    ->where('enabled', true)
-                    ->where('id', '!=', $model->id)
-                    ->exists();
-                if (! $otherLocal) {
-                    $msg = 'Cần giữ ít nhất 1 mô hình Local đang bật để xử lý dữ liệu cá nhân (PII).';
-                    return $request->expectsJson()
-                        ? response()->json(['success' => false, 'message' => $msg], 422)
-                        : redirect()->back()->with('error', $msg);
-                }
-            }
-
             $model->enabled = ! $model->enabled;
             $model->save();
 
@@ -174,21 +160,6 @@ class OcrModelController extends Controller
 
     public function destroy(Request $request, LabelOcrModel $model)
     {
-        if ($model->kind === 'local' && $model->enabled) {
-            $otherLocal = LabelOcrModel::query()
-                ->where('kind', 'local')
-                ->where('enabled', true)
-                ->where('id', '!=', $model->id)
-                ->exists();
-
-            if (! $otherLocal) {
-                $msg = 'Không thể xóa mô hình Local cuối cùng đang bật (cần giữ lại để xử lý trường PII).';
-                return $request->expectsJson()
-                    ? response()->json(['success' => false, 'message' => $msg], 422)
-                    : redirect()->back()->with('error', $msg);
-            }
-        }
-
         $name = $model->name;
         $model->delete();
 

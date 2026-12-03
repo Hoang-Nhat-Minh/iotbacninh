@@ -3,7 +3,7 @@
 @section('title', 'Quản Lý Mô Hình OCR')
 
 @push('styles')
-    <link rel="stylesheet" href="{{ asset('css/ocr.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/ocr.css') }}?v={{ @filemtime(public_path('css/ocr.css')) ?: 1 }}">
 @endpush
 
 @section('content')
@@ -435,5 +435,5 @@
 @endsection
 
 @push('scripts')
-    <script src="{{ asset('js/ocr/models.js') }}"></script>
+    <script src="{{ asset('js/ocr/models.js') }}?v={{ @filemtime(public_path('js/ocr/models.js')) ?: 1 }}"></script>
 @endpush
