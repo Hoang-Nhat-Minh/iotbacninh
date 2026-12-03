@@ -49,7 +49,11 @@
                 <a class="btn btn-outline-secondary" href="{{ route('labeler.ocr.forms.history', $form) }}">Lịch sử</a>
                 <a class="btn btn-outline-secondary" href="{{ route('labeler.ocr.export.index', ['form' => $form->id]) }}">Xuất phiếu</a>
                 <span id="ocr-presence" class="small"></span>
-                <span id="ocr-ws-save-indicator" class="small text-muted px-2">Sẵn sàng</span>
+
+                <button type="button" class="ocr-autosave-pill is-idle" id="ocr-btn-save-page" title="Tự động lưu sau khi ngừng gõ (nhấn để lưu ngay hoặc Ctrl+S)">
+                    <i class="bi bi-cloud-check" data-role="save-icon"></i>
+                    <span id="ocr-ws-save-indicator">Tự động lưu</span>
+                </button>
 
                 @if ($models->isNotEmpty())
                     <div class="d-inline-flex align-items-center gap-1">
@@ -60,7 +64,7 @@
                                 </option>
                             @endforeach
                         </select>
-                        <button type="button" class="btn btn-outline-primary" id="ocr-btn-reocr-page" title="Chạy OCR lại cho các trường trên trang hiện tại">
+                        <button type="button" class="btn btn-outline-secondary" id="ocr-btn-reocr-page" title="Chạy OCR lại cho các trường trên trang hiện tại">
                             <i class="bi bi-stars"></i>
                             <span>OCR lại trang</span>
                         </button>
@@ -72,19 +76,14 @@
                     <span>Gán trang</span>
                 </button>
 
-                <button type="button" class="btn btn-primary px-3" id="ocr-btn-save-page" title="Lưu toàn bộ chỉnh sửa hiện tại (Ctrl+S)">
-                    <i class="bi bi-floppy"></i>
-                    <span>Lưu</span>
-                </button>
-
                 @if ($canApprove)
                     <button type="button" class="btn btn-success-gradient px-3" id="ocr-btn-approve-page">
                         <i class="bi bi-check-circle-fill"></i>
                         <span>Duyệt cả trang</span>
                     </button>
                 @else
-                    <span class="ocr-badge ocr-badge-edited" title="Bạn có quyền sửa và lưu bản nháp; chỉ Quản trị viên mới có thẩm quyền duyệt chốt phiếu">
-                        <i class="bi bi-shield-lock me-1"></i>Lưu chờ Quản trị viên duyệt
+                    <span class="ocr-badge ocr-badge-edited" title="Mọi chỉnh sửa được tự động lưu nháp; chỉ Quản trị viên mới có thẩm quyền duyệt chốt phiếu">
+                        <i class="bi bi-shield-lock me-1"></i>Tự lưu · Chờ Quản trị viên duyệt
                     </span>
                 @endif
 
@@ -185,7 +184,7 @@
                     </div>
 
                     <div class="small text-muted d-none d-xxl-block">
-                        <code>Alt+↓/↑</code> nhảy chỗ vàng/đỏ · <code>Alt+M</code> đánh dấu chữ đang bôi · <code>Ctrl+S</code> lưu @if ($canApprove) · <code>Ctrl+Enter</code> duyệt @endif
+                        <code>Alt+↓/↑</code> nhảy chỗ vàng/đỏ · <code>Alt+M</code> đánh dấu chữ đang bôi · <code>Ctrl+S</code> lưu ngay @if ($canApprove) · <code>Ctrl+Enter</code> duyệt @endif
                     </div>
                 </div>
 
