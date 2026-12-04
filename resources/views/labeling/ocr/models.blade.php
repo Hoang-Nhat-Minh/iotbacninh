@@ -49,17 +49,6 @@
                     <i class="bi bi-arrow-repeat ms-1 small"></i>
                 </button>
 
-                <form action="{{ route('labeler.ocr.models.toggle_online') }}" method="POST" class="m-0">
-                    @csrf
-                    <input type="hidden" name="allow" value="{{ $allowOnline ? '0' : '1' }}">
-                    <button type="submit"
-                        class="ocr-online-toggle-btn {{ $allowOnline ? 'is-on' : '' }}"
-                        title="{{ $allowOnline ? 'Đang cho phép mô hình Online — bấm để tắt' : 'Đang tắt mô hình Online — bấm để bật' }}">
-                        <span class="ocr-online-toggle-track" aria-hidden="true"></span>
-                        <span>{{ $allowOnline ? 'Cho phép Online' : 'Đang tắt Online' }}</span>
-                    </button>
-                </form>
-
                 <button type="button" class="btn btn-primary-gradient" id="ocr-btn-add-model">
                     <i class="bi bi-plus-lg"></i>
                     <span>Thêm mô hình</span>

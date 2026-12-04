@@ -47,7 +47,6 @@ class OcrModelController extends Controller
             ->get()
             ->keyBy('model_id');
 
-        $allowOnline = $this->modelService->isOnlineAllowed();
         $serviceHealth = $this->client->diagnoseHealth();
         $serviceHealthy = (bool) ($serviceHealth['ok'] ?? false);
 
@@ -55,7 +54,6 @@ class OcrModelController extends Controller
             'models',
             'localModels',
             'todayUsage',
-            'allowOnline',
             'serviceHealth',
             'serviceHealthy',
             'kind',
@@ -139,9 +137,6 @@ class OcrModelController extends Controller
             $msg = $willEnable
                 ? "Đã kết nối thành công và bật mô hình \"{$model->name}\"."
                 : "Mô hình \"{$model->name}\" đã tắt.";
-            if ($willEnable && $model->kind === 'online' && ! $this->modelService->isOnlineAllowed()) {
-                $msg .= ' Lưu ý: công tắc "Cho phép Online" ở góc trên đang tắt.';
-            }
 
             return redirect()
                 ->route('labeler.ocr.models.index')
@@ -232,18 +227,11 @@ class OcrModelController extends Controller
 
     public function toggleOnline(Request $request)
     {
-        $allow = $request->has('allow')
-            ? $request->boolean('allow')
-            : ! $this->modelService->isOnlineAllowed();
-
-        $this->modelService->setOnlineAllowed($allow);
-
-        $msg = $allow
-            ? 'Đã bật cho phép sử dụng mô hình Online.'
-            : 'Đã tắt toàn bộ mô hình Online; hệ thống chỉ dùng mô hình Local.';
+        $this->modelService->setOnlineAllowed(true);
+        $msg = 'Mô hình Online luôn sẵn sàng khi được bật và có API key.';
 
         if ($request->expectsJson()) {
-            return response()->json(['success' => true, 'allow_online_models' => $allow, 'message' => $msg]);
+            return response()->json(['success' => true, 'allow_online_models' => true, 'message' => $msg]);
         }
 
         return redirect()->route('labeler.ocr.models.index')->with('success', $msg);
@@ -398,15 +386,11 @@ class OcrModelController extends Controller
             ];
         }
 
-        $warning = ($kind === 'online' && ! $this->modelService->isOnlineAllowed())
-            ? 'API key đã được kiểm tra nhưng công tắc "Mô hình Online" ở góc trên hiện đang tắt — nhớ bật lên để sử dụng.'
-            : null;
-
         return response()->json([
             'success' => (bool) ($verifyRes['ok'] ?? false),
             'service' => $service,
             'model' => $verifyRes,
-            'warning' => $warning,
+            'warning' => null,
         ]);
     }
 
@@ -415,13 +399,6 @@ class OcrModelController extends Controller
         $request->validate([
             'file' => 'required|image|mimes:png,jpg,jpeg,webp|max:10240',
         ]);
-
-        if ($model->kind === 'online' && ! $this->modelService->isOnlineAllowed()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Công tắc "Cho phép dùng mô hình Online" đang tắt. Hãy bật lên ở góc trên trước khi thử nghiệm.',
-            ], 422);
-        }
 
         if (in_array($model->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($model)) {
             return response()->json([

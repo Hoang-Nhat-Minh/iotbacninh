@@ -190,16 +190,15 @@ class OcrPhase1BModelsTest extends TestCase
         $admin = $this->createUserWithRole('admin', 'Quản trị', '3003');
 
         $gemini = LabelOcrModel::where('name', 'Gemini 3.8 Flash (Online)')->firstOrFail();
-        $gemini->update(['secret' => 'AIzaSyTestKey1234', 'enabled' => true]);
 
-        // Khi chưa bật công tắc Online -> chặn thử nghiệm
+        // Khi chưa có API key -> chặn thử nghiệm
         $img = UploadedFile::fake()->image('crop.png', 200, 60);
         $this->actingAs($admin)
             ->postJson("/labeler/ocr/models/{$gemini->id}/test", ['file' => $img])
             ->assertStatus(422);
 
-        // Bật công tắc Online -> gọi /v1/models/test và ghi usage
-        $this->actingAs($admin)->postJson('/labeler/ocr/models/toggle-online', ['allow' => true])->assertOk();
+        // Khi đã có API key và được bật -> dùng trực tiếp ngay (không cần công tắc Online tổng)
+        $gemini->update(['secret' => 'AIzaSyTestKey1234', 'enabled' => true]);
 
         Http::fake([
             '*/v1/models/test' => Http::response([
@@ -1137,6 +1136,8 @@ class OcrPhase1BModelsTest extends TestCase
             ->assertDontSee('ocr-btn-quick-gemini')
             ->assertDontSee('ocr-btn-quick-llama')
             ->assertDontSee('ocr-btn-compare-models')
+            ->assertDontSee('Cho phép Online')
+            ->assertDontSee('ocr-online-toggle-btn')
             ->assertDontSee('Mô Hình Mặc Định Theo Mẫu Phiếu')
             ->assertDontSee('ocr-chip-row');
 

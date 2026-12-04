@@ -44,10 +44,8 @@ class OcrWorkspaceController extends Controller
             abort(403, 'Bạn không có quyền xem danh sách chứa thông tin cá nhân.');
         }
 
-        $allowOnline = $this->modelService->isOnlineAllowed();
         $models = LabelOcrModel::query()
             ->where('enabled', true)
-            ->when(! $allowOnline, fn ($q) => $q->where('kind', 'local'))
             ->orderBy('kind')
             ->orderBy('name')
             ->get(['id', 'name', 'kind', 'provider']);
@@ -77,7 +75,6 @@ class OcrWorkspaceController extends Controller
             'canApprove',
             'models',
             'defaultModelId',
-            'allowOnline',
             'templates',
             'lowConfThreshold'
         ));
@@ -299,7 +296,6 @@ class OcrWorkspaceController extends Controller
             'linked_forms' => $linkedForms,
             'available_models' => LabelOcrModel::query()
                 ->where('enabled', true)
-                ->when(! $this->modelService->isOnlineAllowed(), fn ($q) => $q->where('kind', 'local'))
                 ->orderBy('kind')
                 ->orderBy('name')
                 ->get(['id', 'name', 'kind', 'provider'])
@@ -625,13 +621,6 @@ class OcrWorkspaceController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => "Mô hình \"{$model->name}\" đang tắt.",
-            ], 422);
-        }
-
-        if ($model->kind === 'online' && ! $this->modelService->isOnlineAllowed()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Mô hình Online đang bị tắt trong cài đặt quản trị.',
             ], 422);
         }
 

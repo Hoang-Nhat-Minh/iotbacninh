@@ -130,7 +130,6 @@ class OcrFormController extends Controller
             ->orderBy('kind')
             ->orderBy('name')
             ->get();
-        $allowOnline = $this->modelService->isOnlineAllowed();
 
         // Gắn thông tin phiếu + lỗi gần nhất để bảng & danh sách tác vụ dễ hiểu hơn
         $recentPageIds = $recentJobs
@@ -266,7 +265,6 @@ class OcrFormController extends Controller
             'formErrors',
             'formJobProgress',
             'jobLiveMeta',
-            'allowOnline',
             'uploadDefaults',
             'isAdmin'
         ));
@@ -296,9 +294,6 @@ class OcrFormController extends Controller
             $chosenModel = LabelOcrModel::find($modelId);
             if ($chosenModel === null || ! $chosenModel->enabled) {
                 abort(422, 'Mô hình OCR được chọn hiện đang tắt.');
-            }
-            if ($chosenModel->kind === 'online' && ! $this->modelService->isOnlineAllowed()) {
-                abort(422, 'Mô hình Online đang bị tắt trong cấu hình quản trị.');
             }
             if (in_array($chosenModel->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($chosenModel)) {
                 abort(422, 'Mô hình Online được chọn chưa có API key.');
