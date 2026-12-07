@@ -34,6 +34,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     let mediaStream = null;
     let pollTimer = null;
+    let pollInFlight = false;
     let hadActiveJobs = configEl.dataset.hasActive === '1';
 
     function showFeedback(message, isError) {
@@ -305,7 +306,57 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    function renderJobList(jobs) {
+    function selectSidebarJobs(jobs, limit) {
+        const processing = [];
+        const queued = [];
+        const finished = [];
+        jobs.forEach(function (job) {
+            if (job.status === 'processing') {
+                processing.push(job);
+            } else if (job.status === 'queued') {
+                queued.push(job);
+            } else {
+                finished.push(job);
+            }
+        });
+
+        const selected = processing.slice(0, limit);
+        let remaining = Math.max(0, limit - selected.length);
+
+        if (remaining > 0) {
+            const reserveForQueued = queued.length > 0 ? Math.min(2, queued.length, remaining) : 0;
+            const finishedTake = Math.min(finished.length, Math.max(0, remaining - reserveForQueued));
+            selected.push.apply(selected, finished.slice(0, finishedTake));
+            remaining = Math.max(0, limit - selected.length);
+        }
+
+        let queuedShown = 0;
+        if (remaining > 0 && queued.length > 0) {
+            const queuedSlice = queued.slice(0, remaining);
+            queuedShown = queuedSlice.length;
+            selected.push.apply(selected, queuedSlice);
+            remaining = Math.max(0, limit - selected.length);
+        }
+
+        if (remaining > 0 && finished.length > 0) {
+            const seen = new Set(selected.map(function (j) { return j.id; }));
+            finished.forEach(function (j) {
+                if (remaining > 0 && !seen.has(j.id)) {
+                    selected.push(j);
+                    seen.add(j.id);
+                    remaining--;
+                }
+            });
+        }
+
+        return {
+            items: selected,
+            queuedCount: queued.length,
+            queuedShown: queuedShown
+        };
+    }
+
+    function renderJobList(jobs, activeCount) {
         if (!queueList || !Array.isArray(jobs)) return;
         queueList.innerHTML = '';
 
@@ -314,7 +365,12 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
 
-        jobs.slice(0, 6).forEach(function (job) {
+        const picked = selectSidebarJobs(jobs, 6);
+        const processingTotal = jobs.filter(function (j) { return j.status === 'processing'; }).length;
+        const totalQueued = Math.max(picked.queuedCount, Math.max(0, Number(activeCount || 0) - processingTotal));
+        const hiddenQueuedCount = Math.max(0, totalQueued - picked.queuedShown);
+
+        picked.items.forEach(function (job) {
             const row = document.createElement('div');
             row.className = 'ocr-file-item' + (job.status === 'failed' ? ' is-warn' : '');
 
@@ -338,8 +394,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 top.appendChild(sp);
             }
 
-            const isActive = job.status === 'queued' || job.status === 'processing';
-            const pct = isActive ? Math.max(5, Number(job.progress || 0)) : Number(job.progress || 0);
+            const isProcessing = job.status === 'processing';
+            const isQueued = job.status === 'queued';
+            const pct = isProcessing ? Math.max(5, Math.min(99, Number(job.progress || 0))) : Number(job.progress || 0);
 
             const st = document.createElement('span');
             st.className = 'small text-nowrap';
@@ -349,6 +406,9 @@ document.addEventListener('DOMContentLoaded', function () {
             } else if (job.status === 'completed') {
                 st.classList.add('text-success');
                 st.textContent = 'Xong';
+            } else if (isQueued) {
+                st.classList.add('text-muted');
+                st.textContent = 'Chờ';
             } else {
                 st.classList.add('text-muted');
                 st.textContent = pct + '%';
@@ -356,7 +416,7 @@ document.addEventListener('DOMContentLoaded', function () {
             top.appendChild(st);
             info.appendChild(top);
 
-            if (isActive) {
+            if (isProcessing) {
                 const track = document.createElement('div');
                 track.className = 'ocr-queue-progress';
                 if (job.stage) track.title = job.stage;
@@ -372,6 +432,12 @@ document.addEventListener('DOMContentLoaded', function () {
                     stageEl.textContent = job.stage;
                     info.appendChild(stageEl);
                 }
+            } else if (isQueued) {
+                const stageEl = document.createElement('div');
+                stageEl.className = 'small text-muted text-truncate mt-1';
+                stageEl.style.fontSize = '11px';
+                stageEl.textContent = job.stage || 'Đang chờ hàng đợi...';
+                info.appendChild(stageEl);
             }
 
             if (job.status === 'failed' && job.error) {
@@ -405,41 +471,251 @@ document.addEventListener('DOMContentLoaded', function () {
 
             queueList.appendChild(row);
         });
+
+        if (hiddenQueuedCount > 0) {
+            const moreEl = document.createElement('div');
+            moreEl.className = 'small text-muted text-center py-1';
+            moreEl.textContent = '+ ' + hiddenQueuedCount + ' tác vụ khác đang chờ trong hàng đợi';
+            queueList.appendChild(moreEl);
+        }
+    }
+
+    function jobPriorityScore(job) {
+        if (!job) return -1;
+        if (job.status === 'processing') return 2;
+        if (job.status === 'queued') return 1;
+        return 0;
+    }
+
+    function pickAuthoritativeJobsByForm(jobs) {
+        const byForm = new Map();
+        (jobs || []).forEach(function (job) {
+            if (!job.form || !job.form.id) return;
+            const fid = String(job.form.id);
+            const existing = byForm.get(fid);
+            if (!existing) {
+                byForm.set(fid, job);
+                return;
+            }
+            const nextScore = jobPriorityScore(job);
+            const prevScore = jobPriorityScore(existing);
+            if (nextScore > prevScore || (nextScore === prevScore && Number(job.id || 0) > Number(existing.id || 0))) {
+                byForm.set(fid, job);
+            }
+        });
+        return byForm;
+    }
+
+    function updateHeaderAndChips(activeCount, statusCounts) {
+        const activeBadge = document.getElementById('ocr-active-jobs-badge');
+        const activeText = document.getElementById('ocr-active-jobs-text');
+        if (activeBadge) {
+            const count = Number(activeCount || 0);
+            activeBadge.classList.toggle('d-none', count <= 0);
+            if (activeText && count > 0) {
+                activeText.textContent = 'Đang OCR ' + count + ' tác vụ';
+            }
+        }
+
+        if (statusCounts && typeof statusCounts === 'object') {
+            Object.keys(statusCounts).forEach(function (key) {
+                const countEl = document.querySelector('[data-status-chip-count="' + key + '"]');
+                if (countEl) {
+                    countEl.textContent = '(' + Number(statusCounts[key] || 0) + ')';
+                }
+            });
+        }
+    }
+
+    function updateFormRowMetadata(formId, formSummary, statusKey, statusLabel, errorMessage) {
+        if (formSummary) {
+            const codeEl = document.querySelector('[data-form-code="' + formId + '"]');
+            if (codeEl && formSummary.code) {
+                codeEl.textContent = formSummary.code;
+            }
+            const metaEl = document.querySelector('[data-form-meta="' + formId + '"]');
+            if (metaEl && formSummary.template_id) {
+                const pagesCount = Number(formSummary.pages_count || 0);
+                metaEl.textContent = formSummary.template_id + (pagesCount > 0 ? ' · ' + pagesCount + ' trang' : '');
+            }
+        }
+
+        const badgeEl = document.querySelector('[data-form-status-badge="' + formId + '"]');
+        if (badgeEl && statusKey) {
+            badgeEl.className = 'ocr-badge ocr-badge-' + statusKey;
+            badgeEl.textContent = statusLabel || statusKey;
+        }
+
+        const retryForm = document.querySelector('[data-form-retry-form="' + formId + '"]');
+        if (retryForm && statusKey) {
+            const showRetry = statusKey === 'error' || statusKey === 'pending' || statusKey === 'processing';
+            retryForm.classList.toggle('d-none', !showRetry);
+        }
+
+        const errEl = document.querySelector('[data-form-error="' + formId + '"]');
+        if (errEl) {
+            if (statusKey === 'error' && errorMessage) {
+                errEl.textContent = '';
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-exclamation-circle';
+                errEl.appendChild(icon);
+                errEl.appendChild(document.createTextNode(' ' + errorMessage));
+                errEl.title = errorMessage;
+                errEl.classList.remove('d-none');
+            } else if (statusKey && statusKey !== 'error') {
+                errEl.classList.add('d-none');
+            }
+        }
+    }
+
+    function applyRowProgress(row, job, formSummary) {
+        const formId = row.dataset.formId;
+        if (!formId) return;
+
+        const bar = row.querySelector('[data-form-progress-bar="' + formId + '"]');
+        const txt = row.querySelector('[data-form-progress-text="' + formId + '"]');
+        const wrap = bar ? bar.closest('.ocr-progress-wrap') : null;
+        if (!bar) return;
+
+        const wasOcrPending = row.dataset.ocrPending === '1';
+
+        if (job && job.status === 'processing') {
+            row.dataset.ocrPending = '1';
+            const pct = Math.max(5, Math.min(99, Number(job.progress || 0)));
+            bar.style.width = pct + '%';
+            bar.classList.remove('is-done', 'is-error');
+            bar.classList.add('is-running');
+            if (txt) {
+                const pageInfo = (Number(job.total_pages || 0) > 1 && Number(job.pages_done || 0) > 0)
+                    ? ' (' + job.pages_done + '/' + job.total_pages + ')'
+                    : '';
+                txt.classList.remove('text-danger', 'fw-semibold');
+                txt.classList.add('text-muted');
+                txt.textContent = 'OCR ' + pct + '%' + pageInfo;
+            }
+            if (wrap) {
+                wrap.title = job.stage || 'Đang xử lý OCR...';
+            }
+            updateFormRowMetadata(formId, formSummary, 'processing', 'Đang OCR', null);
+            return;
+        }
+
+        if (job && job.status === 'queued') {
+            row.dataset.ocrPending = '1';
+            bar.style.width = '0%';
+            bar.classList.remove('is-running', 'is-done', 'is-error');
+            if (txt) {
+                txt.classList.remove('text-danger', 'fw-semibold');
+                txt.classList.add('text-muted');
+                txt.textContent = 'Chờ lượt';
+            }
+            if (wrap) {
+                wrap.title = job.stage || 'Đang chờ hàng đợi...';
+            }
+            updateFormRowMetadata(formId, formSummary, 'pending', 'Chờ OCR', null);
+            return;
+        }
+
+        const effectiveForm = formSummary || (job ? job.form : null);
+        const formStatus = effectiveForm ? effectiveForm.status : null;
+        const isFailed = (job && job.status === 'failed') || formStatus === 'error';
+        const isCompleted = (job && job.status === 'completed')
+            || formStatus === 'ready'
+            || formStatus === 'needs_review'
+            || formStatus === 'approved';
+
+        if (isFailed) {
+            if (!wasOcrPending && formStatus !== 'error') return;
+            row.dataset.ocrPending = '0';
+            const errMsg = (job && job.error) || (effectiveForm && effectiveForm.error) || 'Xử lý OCR thất bại';
+            bar.style.width = '100%';
+            bar.classList.remove('is-running', 'is-done');
+            bar.classList.add('is-error');
+            if (txt) {
+                txt.classList.remove('text-muted');
+                txt.classList.add('text-danger', 'fw-semibold');
+                txt.textContent = 'Lỗi OCR';
+            }
+            if (wrap) {
+                wrap.title = errMsg;
+            }
+            updateFormRowMetadata(
+                formId,
+                effectiveForm,
+                'error',
+                (effectiveForm && effectiveForm.status_label) || 'Lỗi xử lý',
+                errMsg
+            );
+            return;
+        }
+
+        if (isCompleted && wasOcrPending) {
+            row.dataset.ocrPending = '0';
+            bar.style.width = '100%';
+            bar.classList.remove('is-running', 'is-error');
+            bar.classList.add('is-done');
+            const pagesCount = effectiveForm ? Number(effectiveForm.pages_count || 0) : 0;
+            const fieldsCount = effectiveForm ? Number(effectiveForm.fields_count || 0) : 0;
+            if (txt) {
+                txt.classList.remove('text-danger', 'fw-semibold');
+                txt.classList.add('text-muted');
+                txt.textContent = formStatus === 'approved' ? 'Xong' : 'OCR 100%';
+            }
+            if (wrap) {
+                let doneTip = 'OCR hoàn tất';
+                if (pagesCount > 1) {
+                    doneTip += ' (' + pagesCount + '/' + pagesCount + ' trang)';
+                }
+                doneTip += ' — sẵn sàng đối soát';
+                if (fieldsCount > 0) {
+                    doneTip += ' (0/' + fieldsCount + ' trường)';
+                }
+                wrap.title = doneTip;
+            }
+            updateFormRowMetadata(
+                formId,
+                effectiveForm,
+                formStatus || 'ready',
+                (effectiveForm && effectiveForm.status_label) || 'Đang đối soát',
+                null
+            );
+        }
+    }
+
+    function buildProgressRequestUrl() {
+        const visibleIds = Array.from(document.querySelectorAll('tr[data-form-id]'))
+            .map(function (tr) { return tr.dataset.formId; })
+            .filter(Boolean);
+        if (visibleIds.length === 0) {
+            return progressUrl;
+        }
+        const sep = progressUrl.indexOf('?') === -1 ? '?' : '&';
+        return progressUrl + sep + 'form_ids=' + encodeURIComponent(visibleIds.join(','));
     }
 
     async function pollProgress() {
-        if (!progressUrl) return;
+        if (!progressUrl || pollInFlight) return;
+        pollInFlight = true;
         try {
-            const res = await fetch(progressUrl, { headers: { 'Accept': 'application/json' } });
+            const res = await fetch(buildProgressRequestUrl(), { headers: { 'Accept': 'application/json' } });
             if (!res.ok) return;
             const data = await res.json();
             if (data.success) {
-                renderJobList(data.jobs);
-                // Cập nhật trực tiếp thanh tiến độ trên từng dòng phiếu đang OCR
-                (data.jobs || []).forEach(function (job) {
-                    if (!job.form || !job.form.id) return;
-                    const bar = document.querySelector('[data-form-progress-bar="' + job.form.id + '"]');
-                    const txt = document.querySelector('[data-form-progress-text="' + job.form.id + '"]');
-                    const wrap = bar ? bar.closest('.ocr-progress-wrap') : null;
-                    if (bar && (job.status === 'queued' || job.status === 'processing')) {
-                        const pct = Math.max(10, Number(job.progress || 15));
-                        bar.style.width = pct + '%';
-                        bar.classList.add('is-running');
-                        if (txt) {
-                            const pageInfo = (Number(job.total_pages || 0) > 1 && Number(job.pages_done || 0) > 0)
-                                ? ' (' + job.pages_done + '/' + job.total_pages + ')'
-                                : '';
-                            txt.textContent = 'OCR ' + pct + '%' + pageInfo;
-                        }
-                        if (wrap && job.stage) {
-                            wrap.title = job.stage;
-                        }
-                    } else if (bar && job.status === 'completed') {
-                        bar.style.width = '100%';
-                        bar.classList.remove('is-running');
-                        bar.classList.add('is-done');
+                renderJobList(data.jobs, data.active_count);
+                updateHeaderAndChips(data.active_count, data.status_counts);
+
+                const jobsByForm = pickAuthoritativeJobsByForm(data.jobs);
+                const formsMap = (data.forms && typeof data.forms === 'object') ? data.forms : {};
+
+                document.querySelectorAll('tr[data-form-id]').forEach(function (row) {
+                    const fid = row.dataset.formId;
+                    const job = jobsByForm.get(fid) || null;
+                    const formSummary = formsMap[fid] || (job ? job.form : null);
+                    if (job || formSummary) {
+                        applyRowProgress(row, job, formSummary);
                     }
                 });
+
                 if (data.active_count > 0) {
                     hadActiveJobs = true;
                 } else if (hadActiveJobs) {
@@ -456,6 +732,8 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         } catch (_) {
             // Bỏ qua lỗi mạng tạm thời khi polling
+        } finally {
+            pollInFlight = false;
         }
     }
 

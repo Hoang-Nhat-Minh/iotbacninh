@@ -199,6 +199,7 @@ class OcrPhase1IntegrationTest extends TestCase
     {
         Storage::fake('ocr');
         config(['services.ocr.queue_connection' => 'sync']);
+        $this->seed(OcrModelSeeder::class);
         $this->seedB1Template();
 
         $manager = $this->createUserWithRole('manager', 'Cán bộ', '2002');
@@ -1352,5 +1353,189 @@ class OcrPhase1IntegrationTest extends TestCase
             ->get('/labeler/ocr/export')
             ->assertOk()
             ->assertDontSee('Nguyễn Văn Bí Mật');
+    }
+
+    public function test_batch_progress_returns_all_active_jobs_form_snapshots_and_distinguishes_queued_vs_processing(): void
+    {
+        Storage::fake('ocr');
+        $this->seed(OcrModelSeeder::class);
+        $this->seedB1Template();
+
+        $admin = $this->createUserWithRole('admin', 'Quản trị Batch', '2095');
+        $manager = $this->createUserWithRole('manager', 'Cán bộ Batch', '2096');
+
+        $completedForms = [];
+        for ($i = 1; $i <= 3; $i++) {
+            $f = LabelOcrForm::create([
+                'template_id' => 'b1',
+                'template_version' => '1.0',
+                'code' => "B1-DONE-0{$i}",
+                'status' => 'ready',
+                'created_by' => $manager->id,
+            ]);
+            $p1 = LabelOcrPage::create([
+                'form_id' => $f->id,
+                'page_no' => 1,
+                'original_path' => "uploads/done_{$i}.pdf",
+                'status' => 'ready',
+            ]);
+            LabelOcrPage::create([
+                'form_id' => $f->id,
+                'page_no' => 2,
+                'original_path' => "uploads/done_{$i}.pdf",
+                'status' => 'ready',
+            ]);
+            LabelOcrField::create([
+                'form_id' => $f->id,
+                'page_no' => 1,
+                'field_key' => 'c09.tra_loi',
+                'value' => 'Nội dung mẫu',
+                'status' => 'pending',
+            ]);
+            \App\Models\Labeling\Ocr\LabelOcrJob::create([
+                'scope' => 'page',
+                'target_ids' => [$p1->id],
+                'status' => 'completed',
+                'progress' => 100,
+                'created_by' => $manager->id,
+            ]);
+            $completedForms[] = $f;
+        }
+
+        $failedForm = LabelOcrForm::create([
+            'template_id' => 'b1',
+            'template_version' => '1.0',
+            'code' => 'B1-FAIL-01',
+            'status' => 'error',
+            'created_by' => $manager->id,
+        ]);
+        $failedPage = LabelOcrPage::create([
+            'form_id' => $failedForm->id,
+            'page_no' => 1,
+            'original_path' => 'uploads/fail.pdf',
+            'status' => 'error',
+        ]);
+        \App\Models\Labeling\Ocr\LabelOcrJob::create([
+            'scope' => 'page',
+            'target_ids' => [$failedPage->id],
+            'status' => 'failed',
+            'progress' => 15,
+            'error' => 'Timeout khi gọi OCR',
+            'created_by' => $manager->id,
+        ]);
+
+        $processingForm = LabelOcrForm::create([
+            'template_id' => 'b1',
+            'template_version' => '1.0',
+            'code' => 'B1-RUN-01',
+            'status' => 'processing',
+            'created_by' => $manager->id,
+        ]);
+        $processingPage = LabelOcrPage::create([
+            'form_id' => $processingForm->id,
+            'page_no' => 1,
+            'original_path' => 'uploads/running.pdf',
+            'status' => 'processing',
+        ]);
+        $processingJob = \App\Models\Labeling\Ocr\LabelOcrJob::create([
+            'scope' => 'page',
+            'target_ids' => [$processingPage->id],
+            'status' => 'processing',
+            'progress' => 15,
+            'created_by' => $manager->id,
+        ]);
+
+        // 11 queued jobs -> tổng 12 active + 3 completed + 1 failed = 16 jobs (vượt xa giới hạn 10 cũ)
+        $queuedForms = [];
+        for ($i = 1; $i <= 11; $i++) {
+            $qf = LabelOcrForm::create([
+                'template_id' => 'b1',
+                'template_version' => '1.0',
+                'code' => sprintf('B1-WAIT-%02d', $i),
+                'status' => 'pending',
+                'created_by' => $manager->id,
+            ]);
+            $qp = LabelOcrPage::create([
+                'form_id' => $qf->id,
+                'page_no' => 1,
+                'original_path' => "uploads/wait_{$i}.pdf",
+                'status' => 'pending',
+            ]);
+            \App\Models\Labeling\Ocr\LabelOcrJob::create([
+                'scope' => 'page',
+                'target_ids' => [$qp->id],
+                'status' => 'queued',
+                'progress' => 0,
+                'created_by' => $manager->id,
+            ]);
+            $queuedForms[] = $qf;
+        }
+
+        // Phiếu danh sách PII không được lộ khi manager truyền trực tiếp form_ids
+        $rosterForm = LabelOcrForm::create([
+            'template_id' => 'ds5_b3',
+            'template_version' => '1.0',
+            'code' => 'DS5-HIDDEN',
+            'status' => 'ready',
+            'created_by' => $admin->id,
+        ]);
+
+        Http::fake([
+            '*/v1/health' => Http::response(['ok' => true], 200),
+            '*/v1/progress*' => Http::response([
+                'jobs' => [
+                    (string) $processingJob->id => [
+                        'progress' => 52,
+                        'stage' => 'Đang OCR trang 3/7...',
+                        'pages_done' => 3,
+                        'total_pages' => 7,
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $requestedIds = implode(',', [
+            $completedForms[0]->id,
+            $failedForm->id,
+            $processingForm->id,
+            $queuedForms[10]->id,
+            $rosterForm->id,
+        ]);
+
+        $res = $this->actingAs($manager)
+            ->getJson("/labeler/ocr/progress?form_ids={$requestedIds}")
+            ->assertOk()
+            ->assertJsonPath('active_count', 12)
+            ->assertJsonPath('jobs.0.id', $processingJob->id)
+            ->assertJsonPath('jobs.0.progress', 52)
+            ->assertJsonPath('jobs.0.pages_done', 3)
+            ->assertJsonPath('jobs.0.total_pages', 7)
+            ->assertJsonPath('status_counts.pending', 12)
+            ->assertJsonPath('status_counts.ready', 3)
+            ->assertJsonPath('status_counts.error', 1)
+            ->assertJsonPath('status_counts.all', 16)
+            ->assertJsonPath("forms.{$completedForms[0]->id}.status", 'ready')
+            ->assertJsonPath("forms.{$completedForms[0]->id}.status_label", 'Đang đối soát')
+            ->assertJsonPath("forms.{$completedForms[0]->id}.pages_count", 2)
+            ->assertJsonPath("forms.{$completedForms[0]->id}.fields_count", 1)
+            ->assertJsonPath("forms.{$failedForm->id}.status", 'error')
+            ->assertJsonPath("forms.{$failedForm->id}.error", 'Timeout khi gọi OCR');
+
+        $jobsPayload = collect($res->json('jobs'));
+        $this->assertCount(16, $jobsPayload);
+        $queuedItems = $jobsPayload->where('status', 'queued');
+        $this->assertCount(11, $queuedItems);
+        $this->assertTrue($queuedItems->every(fn ($j) => $j['progress'] === 0 && $j['stage'] === 'Đang chờ hàng đợi...'));
+
+        // Non-PII manager không nhận được snapshot của phiếu roster dù truyền form_ids trực tiếp
+        $this->assertArrayNotHasKey((string) $rosterForm->id, $res->json('forms') ?? []);
+
+        // Kiểm tra SSR /labeler/ocr phân biệt Chờ lượt, Đang OCR 52% (3/7), Lỗi OCR và ẩn phần dư hàng đợi
+        $html = (string) $this->actingAs($manager)->get('/labeler/ocr')->assertOk()->getContent();
+        $this->assertStringContainsString('OCR 52% (3/7)', $html);
+        $this->assertStringContainsString('Chờ lượt', $html);
+        $this->assertStringContainsString('Lỗi OCR', $html);
+        $this->assertStringContainsString('tác vụ khác đang chờ trong hàng đợi', $html);
+        $this->assertStringNotContainsString('OCR 15%', $html);
     }
 }

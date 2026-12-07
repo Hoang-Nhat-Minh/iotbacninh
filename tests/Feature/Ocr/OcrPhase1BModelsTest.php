@@ -18,6 +18,7 @@ use Illuminate\Http\Client\Request as HttpClientRequest;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -1261,5 +1262,80 @@ class OcrPhase1BModelsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('model.enabled', true);
         $this->assertTrue($local->fresh()->enabled);
+    }
+
+    public function test_warns_and_blocks_upload_when_no_ocr_model_is_enabled_or_exists(): void
+    {
+        Storage::fake('ocr');
+        Queue::fake();
+        config(['services.ocr.llama_cloud_api_key' => '']);
+        $admin = $this->createUserWithRole('admin', 'Quản trị Trống Model', '9104');
+        $manager = $this->createUserWithRole('manager', 'Cán bộ Trống Model', '9105');
+
+        Http::fake(['*/v1/health' => Http::response(['status' => 'ok'], 200)]);
+
+        // 1. Khi chưa có bất kỳ mô hình nào trong DB
+        $this->actingAs($admin)
+            ->get('/labeler/ocr/models')
+            ->assertOk()
+            ->assertSee('ocr-no-active-model-alert')
+            ->assertSee('Chưa có mô hình OCR nào trong hệ thống');
+
+        $this->actingAs($admin)
+            ->get('/labeler/ocr')
+            ->assertOk()
+            ->assertSee('ocr-upload-no-model-alert')
+            ->assertSee('Bật mô hình OCR')
+            ->assertDontSee('id="ocr-dropzone"', false);
+
+        $this->actingAs($manager)
+            ->get('/labeler/ocr')
+            ->assertOk()
+            ->assertSee('ocr-upload-no-model-alert')
+            ->assertSee('liên hệ quản trị viên');
+
+        // Tải phiếu lên khi không có mô hình nào bật -> bị chặn 422 và không tạo phiếu rác
+        $img = UploadedFile::fake()->image('no_model.png', 100, 140);
+        $this->actingAs($manager)
+            ->postJson('/labeler/ocr/upload', [
+                'files' => [$img],
+                'template_hint' => 'freeform',
+            ])
+            ->assertStatus(422);
+        Queue::assertNothingPushed();
+        $this->assertDatabaseCount('label_ocr_forms', 0);
+
+        // 2. Khi có mô hình nhưng tất cả đều đang tắt -> vẫn hiện cảnh báo trên trang /models và Workspace
+        $this->seed(OcrModelSeeder::class);
+        LabelOcrModel::query()->update(['enabled' => false]);
+
+        $this->actingAs($admin)
+            ->get('/labeler/ocr/models')
+            ->assertOk()
+            ->assertSee('ocr-no-active-model-alert')
+            ->assertSee('Hiện chưa có mô hình OCR nào đang bật');
+
+        $form = LabelOcrForm::create([
+            'template_id' => 'freeform',
+            'template_version' => '1.0',
+            'code' => 'FF-001',
+            'status' => 'ready',
+            'created_by' => $admin->id,
+        ]);
+
+        $this->actingAs($admin)
+            ->get("/labeler/ocr/forms/{$form->id}")
+            ->assertOk()
+            ->assertSee('Chưa bật mô hình OCR');
+
+        $retryUrl = "/labeler/ocr/forms/{$form->id}/retry";
+        $this->postJson($retryUrl)
+            ->assertStatus(422)
+            ->assertJsonFragment(['message' => \App\Services\Ocr\OcrModelService::NO_ENABLED_MODEL_MESSAGE]);
+        $this->from('/labeler/ocr')->post($retryUrl)
+            ->assertRedirect('/labeler/ocr')
+            ->assertSessionHas('warning');
+        $this->assertSame('ready', $form->fresh()->status);
+        Queue::assertNothingPushed();
     }
 }

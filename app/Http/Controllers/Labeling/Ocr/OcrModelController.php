@@ -47,6 +47,7 @@ class OcrModelController extends Controller
             ->get()
             ->keyBy('model_id');
 
+        $enabledModelsCount = $allModelsList->where('enabled', true)->count();
         $serviceHealth = $this->client->diagnoseHealth();
         $serviceHealthy = (bool) ($serviceHealth['ok'] ?? false);
 
@@ -54,6 +55,7 @@ class OcrModelController extends Controller
             'models',
             'localModels',
             'todayUsage',
+            'enabledModelsCount',
             'serviceHealth',
             'serviceHealthy',
             'kind',
