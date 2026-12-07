@@ -247,30 +247,4 @@ class OcrFormStatusService
             ->latest('id')->value('user_id');
         abort_if($changesValue || (int) $lastEditor === $userId, 409, 'Cần một người khác duyệt trường vừa sửa.');
     }
-
-    public function validatePostOcrField(?array $fieldDef, ?string $text): ?string
-    {
-        if ($text === null || trim($text) === '' || $fieldDef === null) {
-            return null;
-        }
-
-        $type = (string) ($fieldDef['type'] ?? 'text_line');
-        $trimmed = trim($text);
-
-        return match ($type) {
-            'number' => preg_match('/^-?\d+([.,]\d+)?$/', str_replace(' ', '', $trimmed))
-                ? null
-                : 'Giá trị không đúng định dạng số',
-            'percent' => preg_match('/^\d{1,3}([.,]\d+)?%?$/', str_replace(' ', '', $trimmed))
-                ? null
-                : 'Giá trị phần trăm chưa hợp lệ',
-            'money' => preg_match('/^\d{1,3}([.,\s]?\d{3})*(\s*(đ|đồng|vnđ))?$/iu', $trimmed)
-                ? null
-                : 'Định dạng số tiền chưa khớp',
-            'phone' => preg_match('/^0\d{9}$/', preg_replace('/[\s.\-]/', '', $trimmed))
-                ? null
-                : 'Số điện thoại cần đủ 10 chữ số bắt đầu bằng 0',
-            default => null,
-        };
-    }
 }

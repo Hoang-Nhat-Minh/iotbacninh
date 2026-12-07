@@ -210,7 +210,6 @@ class OcrWorkspaceController extends Controller
                     'words' => $masked ? [] : ($field->words ?? []),
                     'ink_ratios' => $field->ink_ratios,
                     'status' => $field->status,
-                    'post_check_warning' => $masked ? null : $this->statusService->validatePostOcrField($def, $field->value ?? $field->ocr_text),
                     'ocr_model' => $field->ocrModel?->only(['id', 'name', 'kind', 'provider']),
                     'reviewer' => $field->reviewer?->only(['id', 'name']),
                     'reviewed_at' => $field->reviewed_at?->toIso8601String(),
@@ -348,7 +347,7 @@ class OcrWorkspaceController extends Controller
             abort(403, 'Chỉ người có thẩm quyền (Quản trị viên) mới được duyệt trường OCR.');
         }
 
-        return DB::transaction(function () use ($validated, $hasDeltaInput, $normalizedDelta, $field, $form, $template, $user, $canApprove) {
+        return DB::transaction(function () use ($validated, $hasDeltaInput, $normalizedDelta, $field, $form, $user, $canApprove) {
             $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
             $field = $form->fields()->lockForUpdate()->findOrFail($field->id);
             $oldValue = $field->value;
@@ -409,7 +408,6 @@ class OcrWorkspaceController extends Controller
             }
 
             $formStatus = $this->statusService->refreshFormStatus($form);
-            $def = $this->statusService->findFieldDefinition($template, $field->field_key);
             $reviewer = $field->reviewed_by !== null
                 ? $field->reviewer()->first(['id', 'name'])?->only(['id', 'name'])
                 : null;
@@ -423,7 +421,6 @@ class OcrWorkspaceController extends Controller
                     'value_delta' => $this->sanitizeStoredDelta($field->value_delta, $field->value ?? $field->ocr_text),
                     'ink_ratios' => $field->ink_ratios,
                     'status' => $field->status,
-                    'post_check_warning' => $this->statusService->validatePostOcrField($def, $field->value),
                     'reviewer' => $reviewer,
                     'reviewed_at' => $field->reviewed_at?->toIso8601String(),
                 ],
