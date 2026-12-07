@@ -264,10 +264,14 @@
     white-space: nowrap;
 }
 
-.ocr-badge-pending,
-.ocr-badge-processing {
+.ocr-badge-pending {
     background: #f1f0f5;
     color: var(--ocr-muted);
+}
+
+.ocr-badge-processing {
+    background: #e0ecff;
+    color: #1d4ed8;
 }
 
 .ocr-badge-ready {
@@ -360,6 +364,10 @@
 
 .ocr-progress-fill.is-done {
     background: var(--ocr-success-solid);
+}
+
+.ocr-progress-fill.is-error {
+    background: var(--ocr-danger-accent);
 }
 
 .ocr-progress-fill.is-running {

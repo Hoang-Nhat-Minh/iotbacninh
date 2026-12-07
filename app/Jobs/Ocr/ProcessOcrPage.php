@@ -56,6 +56,7 @@ class ProcessOcrPage implements ShouldQueue
 
         $job->update(['status' => 'processing', 'progress' => 15, 'error' => null]);
         $page->update(['status' => 'processing']);
+        $form->update(['status' => 'processing']);
 
         try {
             $disk = Storage::disk('ocr');

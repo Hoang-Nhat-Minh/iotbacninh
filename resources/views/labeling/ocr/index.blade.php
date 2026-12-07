@@ -9,7 +9,7 @@
 @section('content')
     <div class="ocr-page" id="ocr-upload-config"
         data-upload-url="{{ route('labeler.ocr.upload') }}"
-        data-progress-url="{{ route('labeler.ocr.progress') }}"
+        data-progress-url="{{ route('labeler.ocr.progress', array_filter(['template_id' => request('template_id'), 'search' => request('search')])) }}"
         data-defaults-url="{{ route('labeler.ocr.upload_defaults') }}"
         data-csrf="{{ csrf_token() }}"
         data-has-active="{{ $activeJobsCount > 0 ? '1' : '0' }}">
@@ -51,7 +51,7 @@
                 @if ($activeJobsCount > 0)
                     <span class="ocr-badge ocr-badge-ready" id="ocr-active-jobs-badge">
                         <i class="bi bi-hourglass-split"></i>
-                        Đang OCR {{ $activeJobsCount }} tác vụ
+                        <span id="ocr-active-jobs-text">Đang OCR {{ $activeJobsCount }} tác vụ</span>
                     </span>
                 @endif
             </div>
@@ -91,7 +91,7 @@
                             <a href="{{ $chipUrl }}"
                                 class="ocr-chip {{ $currentStatus === $statusKey ? 'is-active' : '' }} {{ $statusKey === 'error' && $currentStatus !== 'error' ? 'is-warning' : '' }}">
                                 <span>{{ $chip['label'] }}</span>
-                                <span class="ocr-chip-count">({{ $chip['count'] }})</span>
+                                <span class="ocr-chip-count" data-status-chip-count="{{ $statusKey !== '' ? $statusKey : 'all' }}">({{ $chip['count'] }})</span>
                             </a>
                         @endforeach
                     </div>
@@ -154,8 +154,6 @@
                         <tbody>
                             @forelse ($forms as $form)
                                 @php
-                                    $statusLabel = __('ocr.form_statuses.' . $form->status, [], 'vi');
-                                    $badgeClass = 'ocr-badge-' . $form->status;
                                     $totalFields = (int) ($form->fields_count ?? 0);
                                     $approvedFields = (int) ($form->approved_fields_count ?? 0);
                                     $reviewedFields = (int) ($form->reviewed_fields_count ?? $approvedFields);
@@ -169,22 +167,40 @@
                                     $errDetail = $formErrors[$form->id] ?? null;
                                     $jobInfo = $formJobProgress[$form->id] ?? null;
                                     $isRunningOcr = in_array($form->status, ['pending', 'processing'], true);
-                                    $ocrPct = $isRunningOcr ? max(10, (int) ($jobInfo['progress'] ?? 15)) : $pct;
+                                    $jobStatus = is_array($jobInfo) ? (string) ($jobInfo['status'] ?? '') : '';
+                                    $isQueuedOcr = $isRunningOcr && ($jobStatus === 'queued' || ($jobStatus === '' && $form->status === 'pending'));
+                                    $isProcessingOcr = $isRunningOcr && ! $isQueuedOcr;
+                                    $effectiveStatus = $isProcessingOcr ? 'processing' : $form->status;
+                                    $statusLabel = __('ocr.form_statuses.' . $effectiveStatus, [], 'vi');
+                                    $badgeClass = 'ocr-badge-' . $effectiveStatus;
+                                    $ocrPct = $isQueuedOcr
+                                        ? 0
+                                        : ($isProcessingOcr ? max(5, (int) ($jobInfo['progress'] ?? 15)) : ($form->status === 'error' ? 100 : $pct));
                                     $ocrPagesDone = (int) ($jobInfo['pages_done'] ?? 0);
                                     $ocrTotalPages = (int) ($jobInfo['total_pages'] ?? 0);
-                                    $progressTooltip = $isRunningOcr
-                                        ? (string) ($jobInfo['stage'] ?? 'Đang xử lý OCR...')
-                                        : "Tiến độ đối soát: {$reviewedFields}/{$totalFields} trường đã sửa/duyệt ({$approvedFields} đã duyệt)";
+                                    $progressTooltip = $isQueuedOcr
+                                        ? (string) ($jobInfo['stage'] ?? 'Đang chờ hàng đợi...')
+                                        : ($isProcessingOcr
+                                            ? (string) ($jobInfo['stage'] ?? 'Đang xử lý OCR...')
+                                            : ($form->status === 'error'
+                                                ? ($errDetail ?: 'Xử lý OCR thất bại')
+                                                : "Tiến độ đối soát: {$reviewedFields}/{$totalFields} trường đã sửa/duyệt ({$approvedFields} đã duyệt)"));
+                                    $barStateClass = match (true) {
+                                        $form->status === 'approved' => 'is-done',
+                                        $form->status === 'error' => 'is-error',
+                                        $isProcessingOcr => 'is-running',
+                                        default => '',
+                                    };
                                 @endphp
-                                <tr data-form-id="{{ $form->id }}">
+                                <tr data-form-id="{{ $form->id }}" data-ocr-pending="{{ $isRunningOcr ? '1' : '0' }}">
                                     <td>
                                         <input type="checkbox" class="form-check-input ocr-form-select-cb" value="{{ $form->id }}"
                                             aria-label="Chọn phiếu {{ $displayCode }}">
                                     </td>
                                     <td>
                                         <a href="{{ route('labeler.ocr.forms.show', $form) }}" class="text-decoration-none text-dark d-block">
-                                            <div class="mono fw-semibold text-primary">{{ $displayCode }}</div>
-                                            <div class="text-muted small">
+                                            <div class="mono fw-semibold text-primary" data-form-code="{{ $form->id }}">{{ $displayCode }}</div>
+                                            <div class="text-muted small" data-form-meta="{{ $form->id }}">
                                                 {{ strtoupper($form->template_id) }}
                                                 @if ($form->pages_count > 0)
                                                     · {{ $form->pages_count }} trang
@@ -202,32 +218,39 @@
                                                 <i class="bi bi-paperclip"></i> {{ $sourceName }}
                                             </div>
                                         @endif
-                                        @if ($errDetail)
-                                            <div class="small text-danger text-truncate mt-1" style="max-width: 300px;" title="{{ $errDetail }}">
+                                        <div class="small text-danger text-truncate mt-1 {{ $errDetail ? '' : 'd-none' }}"
+                                            style="max-width: 300px;"
+                                            title="{{ $errDetail ?? '' }}"
+                                            data-form-error="{{ $form->id }}">
+                                            @if ($errDetail)
                                                 <i class="bi bi-exclamation-circle"></i> {{ $errDetail }}
-                                            </div>
-                                        @endif
+                                            @endif
+                                        </div>
                                     </td>
                                     <td>
-                                        <span class="ocr-badge {{ $badgeClass }}">
-                                            {{ $statusLabel === 'ocr.form_statuses.' . $form->status ? $form->status : $statusLabel }}
+                                        <span class="ocr-badge {{ $badgeClass }}" data-form-status-badge="{{ $form->id }}">
+                                            {{ $statusLabel === 'ocr.form_statuses.' . $effectiveStatus ? $effectiveStatus : $statusLabel }}
                                         </span>
                                     </td>
                                     <td>
                                         <div class="ocr-progress-wrap" title="{{ $progressTooltip }}">
                                             <div class="ocr-progress-track">
-                                                <div class="ocr-progress-fill {{ $form->status === 'approved' ? 'is-done' : ($isRunningOcr ? 'is-running' : '') }}"
+                                                <div class="ocr-progress-fill {{ $barStateClass }}"
                                                     data-form-progress-bar="{{ $form->id }}"
                                                     style="width: {{ $ocrPct }}%;"></div>
                                             </div>
-                                            <span class="small text-muted text-nowrap" data-form-progress-text="{{ $form->id }}">
+                                            <span class="small {{ $form->status === 'error' ? 'text-danger fw-semibold' : 'text-muted' }} text-nowrap" data-form-progress-text="{{ $form->id }}">
                                                 @if ($form->status === 'approved')
                                                     Xong
+                                                @elseif ($form->status === 'error')
+                                                    Lỗi OCR
                                                 @elseif ($redCount > 0)
                                                     {{ $redCount }} đỏ
                                                 @elseif ($yellowCount > 0)
                                                     {{ $yellowCount }} vàng
-                                                @elseif ($isRunningOcr)
+                                                @elseif ($isQueuedOcr)
+                                                    Chờ lượt
+                                                @elseif ($isProcessingOcr)
                                                     OCR {{ $ocrPct }}%{{ $ocrTotalPages > 1 && $ocrPagesDone > 0 ? " ({$ocrPagesDone}/{$ocrTotalPages})" : '' }}
                                                 @elseif ($totalFields > 0 && $reviewedFields === 0)
                                                     0/{{ $totalFields }}
@@ -239,8 +262,8 @@
                                     </td>
                                     <td class="text-end">
                                         <div class="d-inline-flex align-items-center gap-1">
-                                                <form action="{{ route('labeler.ocr.forms.retry', $form) }}" method="POST" class="m-0">
                                             @if ($enabledModels->isNotEmpty() && in_array($form->status, ['error', 'pending', 'processing'], true))
+                                                <form action="{{ route('labeler.ocr.forms.retry', $form) }}" method="POST" class="m-0" data-form-retry-form="{{ $form->id }}">
                                                     @csrf
                                                     <button type="submit" class="btn btn-outline-warning btn-sm" title="Chạy OCR lại">
                                                         <i class="bi bi-arrow-clockwise"></i>
@@ -421,9 +444,12 @@
                             @php
                                 $link = $jobFormLinks[$job->id] ?? null;
                                 $jLive = $jobLiveMeta[$job->id] ?? null;
-                                $isJobActive = in_array($job->status, ['queued', 'processing'], true);
-                                $jPct = $isJobActive ? max(5, (int) ($jLive['progress'] ?? $job->progress)) : (int) $job->progress;
-                                $jStage = $isJobActive ? (string) ($jLive['stage'] ?? ($job->status === 'queued' ? 'Đang chờ hàng đợi...' : 'Đang xử lý OCR...')) : null;
+                                $isJobProcessing = $job->status === 'processing';
+                                $isJobQueued = $job->status === 'queued';
+                                $jPct = $isJobProcessing ? max(5, (int) ($jLive['progress'] ?? $job->progress)) : (int) $job->progress;
+                                $jStage = $isJobProcessing
+                                    ? (string) ($jLive['stage'] ?? 'Đang xử lý OCR...')
+                                    : ($isJobQueued ? 'Đang chờ hàng đợi...' : null);
                             @endphp
                             <div class="ocr-file-item {{ $job->status === 'failed' ? 'is-warn' : '' }}">
                                 <div class="min-w-0 flex-grow-1">
@@ -440,18 +466,22 @@
                                                 <span class="text-danger fw-semibold">Lỗi</span>
                                             @elseif ($job->status === 'completed')
                                                 <span class="text-success">Xong</span>
+                                            @elseif ($isJobQueued)
+                                                <span>Chờ</span>
                                             @else
                                                 {{ $jPct }}%
                                             @endif
                                         </span>
                                     </div>
-                                    @if ($isJobActive)
+                                    @if ($isJobProcessing)
                                         <div class="ocr-queue-progress" title="{{ $jStage }}">
                                             <div style="width: {{ $jPct }}%;"></div>
                                         </div>
                                         @if ($jStage)
                                             <div class="small text-muted text-truncate mt-1" style="font-size: 11px;">{{ $jStage }}</div>
                                         @endif
+                                    @elseif ($isJobQueued)
+                                        <div class="small text-muted text-truncate mt-1" style="font-size: 11px;">{{ $jStage }}</div>
                                     @endif
                                     @if ($job->status === 'failed' && $job->error)
                                         <div class="small text-danger text-truncate" title="{{ $job->error }}">{{ $job->error }}</div>
@@ -471,6 +501,11 @@
                                 <span class="small text-success">Sẵn sàng</span>
                             </div>
                         @endforelse
+                        @if (($hiddenQueuedCount ?? 0) > 0)
+                            <div class="small text-muted text-center py-1">
+                                + {{ $hiddenQueuedCount }} tác vụ khác đang chờ trong hàng đợi
+                            </div>
+                        @endif
                     </div>
                 </div>
             </div>

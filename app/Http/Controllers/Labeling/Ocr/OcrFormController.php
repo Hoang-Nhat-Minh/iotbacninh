@@ -48,35 +48,8 @@ class OcrFormController extends Controller
                 ->values();
         }
 
-        $baseQuery = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $user);
-
-        if ($request->filled('template_id')) {
-            $baseQuery->where('template_id', (string) $request->input('template_id'));
-        }
-
-        if ($request->filled('search')) {
-            $search = trim((string) $request->input('search'));
-            $baseQuery->where(function ($q) use ($search): void {
-                $q->where('code', 'like', "%{$search}%")
-                    ->orWhere('location', 'like', "%{$search}%")
-                    ->orWhere('surveyor', 'like', "%{$search}%")
-                    ->orWhere('template_id', 'like', "%{$search}%");
-            });
-        }
-
-        $rawCounts = (clone $baseQuery)
-            ->selectRaw('status, COUNT(*) as total')
-            ->groupBy('status')
-            ->pluck('total', 'status');
-
-        $statusCounts = [
-            'all' => (int) $rawCounts->sum(),
-            'pending' => (int) ($rawCounts['pending'] ?? 0) + (int) ($rawCounts['processing'] ?? 0),
-            'ready' => (int) ($rawCounts['ready'] ?? 0),
-            'needs_review' => (int) ($rawCounts['needs_review'] ?? 0),
-            'approved' => (int) ($rawCounts['approved'] ?? 0),
-            'error' => (int) ($rawCounts['error'] ?? 0),
-        ];
+        $baseQuery = $this->buildFilteredFormQuery($request, $user);
+        $statusCounts = $this->computeStatusCounts($baseQuery);
 
         $query = (clone $baseQuery)
             ->with(['batch', 'creator'])
@@ -103,28 +76,9 @@ class OcrFormController extends Controller
 
         $forms = $query->latest()->paginate(20)->withQueryString();
         $serviceHealthy = $this->client->isHealthy();
-        if ($canViewPii) {
-            $activeJobsCount = LabelOcrJob::query()
-                ->whereIn('status', ['queued', 'processing'])
-                ->count();
-            $recentJobs = LabelOcrJob::query()
-                ->latest()
-                ->take(6)
-                ->get();
-        } else {
-            $activeJobsCount = LabelOcrJob::query()
-                ->whereIn('status', ['queued', 'processing'])
-                ->get(['id', 'scope', 'target_ids'])
-                ->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))
-                ->count();
-            $recentJobs = LabelOcrJob::query()
-                ->latest()
-                ->take(24)
-                ->get()
-                ->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))
-                ->take(6)
-                ->values();
-        }
+        $activeJobsCount = $this->countVisibleActiveJobs($user, $canViewPii);
+        $progressJobs = $this->fetchProgressJobs($user, $canViewPii, 20);
+        [$recentJobs, $hiddenQueuedCount] = $this->selectSidebarJobs($progressJobs, 6);
         $enabledModels = LabelOcrModel::query()
             ->where('enabled', true)
             ->orderBy('kind')
@@ -180,8 +134,8 @@ class OcrFormController extends Controller
 
             $latestPageJobs = LabelOcrJob::query()
                 ->where('scope', 'page')
-                ->latest()
-                ->take(40)
+                ->orderByDesc('id')
+                ->take(100)
                 ->get();
 
             foreach ($latestPageJobs as $pj) {
@@ -190,12 +144,16 @@ class OcrFormController extends Controller
                     if ($fid === null) {
                         continue;
                     }
-                    if (! isset($formJobProgress[$fid])) {
+                    $existing = $formJobProgress[$fid] ?? null;
+                    $shouldReplace = $existing === null
+                        || ($pj->status === 'processing' && $existing['status'] !== 'processing')
+                        || ($pj->status === 'queued' && ! in_array($existing['status'], ['processing', 'queued'], true));
+                    if ($shouldReplace) {
                         $formJobProgress[$fid] = [
                             'job_id' => $pj->id,
                             'status' => $pj->status,
                             'progress' => (int) $pj->progress,
-                            'stage' => $pj->status === 'queued' ? 'Đang chờ hàng đợi...' : 'Đang xử lý OCR...',
+                            'stage' => $pj->status === 'queued' ? 'Đang chờ hàng đợi...' : ($pj->status === 'processing' ? 'Đang xử lý OCR...' : null),
                             'pages_done' => 0,
                             'total_pages' => 0,
                             'error' => $pj->error,
@@ -208,25 +166,28 @@ class OcrFormController extends Controller
             }
         }
 
-        $activeJobIds = collect($recentJobs)
+        $processingJobIds = collect($recentJobs)
             ->merge($latestPageJobs)
-            ->filter(fn (LabelOcrJob $j) => in_array($j->status, ['queued', 'processing'], true))
+            ->filter(fn (LabelOcrJob $j) => $j->status === 'processing')
             ->pluck('id')
             ->unique()
             ->values()
             ->all();
 
-        $liveProgressMap = ! empty($activeJobIds)
-            ? $this->client->getJobsProgress($activeJobIds)
+        $liveProgressMap = ! empty($processingJobIds)
+            ? $this->client->getJobsProgress($processingJobIds)
             : [];
 
         $jobLiveMeta = [];
         foreach ($recentJobs as $rj) {
+            if ($rj->status !== 'processing') {
+                continue;
+            }
             $live = $liveProgressMap[(string) $rj->id] ?? null;
             if (is_array($live)) {
                 $jobLiveMeta[$rj->id] = [
                     'progress' => max((int) $rj->progress, (int) ($live['progress'] ?? 0)),
-                    'stage' => (string) ($live['stage'] ?? ($rj->status === 'queued' ? 'Đang chờ hàng đợi...' : 'Đang xử lý OCR...')),
+                    'stage' => (string) ($live['stage'] ?? 'Đang xử lý OCR...'),
                     'pages_done' => (int) ($live['pages_done'] ?? 0),
                     'total_pages' => (int) ($live['total_pages'] ?? 0),
                 ];
@@ -234,6 +195,9 @@ class OcrFormController extends Controller
         }
 
         foreach ($formJobProgress as $fid => $info) {
+            if (($info['status'] ?? '') !== 'processing') {
+                continue;
+            }
             $jid = (int) ($info['job_id'] ?? 0);
             $live = $liveProgressMap[(string) $jid] ?? null;
             if (is_array($live)) {
@@ -261,6 +225,7 @@ class OcrFormController extends Controller
             'activeJobsCount',
             'enabledModels',
             'recentJobs',
+            'hiddenQueuedCount',
             'jobFormLinks',
             'formErrors',
             'formJobProgress',
@@ -536,25 +501,13 @@ class OcrFormController extends Controller
             ->with('success', "Đã xóa tác vụ #{$jobId}.");
     }
 
-    public function progress(): JsonResponse
+    public function progress(Request $request): JsonResponse
     {
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
+        $lowConfThreshold = (float) config('services.ocr.low_conf_threshold', 0.8);
 
-        if ($canViewPii) {
-            $jobs = LabelOcrJob::query()
-                ->latest()
-                ->take(10)
-                ->get(['id', 'scope', 'target_ids', 'status', 'progress', 'error', 'updated_at']);
-        } else {
-            $jobs = LabelOcrJob::query()
-                ->latest()
-                ->take(30)
-                ->get(['id', 'scope', 'target_ids', 'status', 'progress', 'error', 'updated_at'])
-                ->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))
-                ->take(10)
-                ->values();
-        }
+        $jobs = $this->fetchProgressJobs($user, $canViewPii, 25);
 
         $pageIds = $jobs
             ->where('scope', 'page')
@@ -564,45 +517,80 @@ class OcrFormController extends Controller
             ->unique()
             ->values();
 
-        $pagesById = $pageIds->isNotEmpty()
-            ? LabelOcrPage::query()->with('form:id,code,template_id,meta')->whereIn('id', $pageIds)->get()->keyBy('id')
+        $pageToFormId = $pageIds->isNotEmpty()
+            ? LabelOcrPage::query()->whereIn('id', $pageIds)->pluck('form_id', 'id')
             : collect();
 
-        $activeIds = $jobs
-            ->filter(fn (LabelOcrJob $j) => in_array($j->status, ['queued', 'processing'], true))
+        $requestedFormIds = collect(explode(',', (string) $request->query('form_ids', '')))
+            ->map(static fn (string $raw) => (int) trim($raw))
+            ->filter(static fn (int $id) => $id > 0)
+            ->unique()
+            ->take(50)
+            ->values()
+            ->all();
+
+        $allFormIds = collect($requestedFormIds)
+            ->merge($pageToFormId->values()->map(static fn ($id) => (int) $id))
+            ->unique()
+            ->values()
+            ->all();
+
+        $formsById = ! empty($allFormIds)
+            ? $this->permissions
+                ->scopeVisibleForms(LabelOcrForm::query(), $user)
+                ->whereIn('id', $allFormIds)
+                ->withCount([
+                    'pages',
+                    'fields',
+                    'fields as approved_fields_count' => fn ($q) => $q->where('status', 'approved'),
+                    'fields as reviewed_fields_count' => fn ($q) => $q->whereIn('status', ['approved', 'edited']),
+                    'fields as low_conf_fields_count' => fn ($q) => $q
+                        ->whereNotNull('ocr_conf')
+                        ->where('ocr_conf', '<', $lowConfThreshold)
+                        ->where('status', '!=', 'approved'),
+                    'marks as red_marks_count' => fn ($q) => $q->where('color', 'red')->whereNull('resolved_at'),
+                ])
+                ->get()
+                ->keyBy('id')
+            : collect();
+
+        $processingIds = $jobs
+            ->filter(fn (LabelOcrJob $j) => $j->status === 'processing')
             ->pluck('id')
             ->all();
-        $liveMap = ! empty($activeIds) ? $this->client->getJobsProgress($activeIds) : [];
+        $liveMap = ! empty($processingIds) ? $this->client->getJobsProgress($processingIds) : [];
 
-        $serializedJobs = $jobs->map(function (LabelOcrJob $j) use ($pagesById, $canViewPii, $liveMap): array {
-            $formLink = null;
+        $formErrorsByFormId = [];
+        $serializedJobs = $jobs->map(function (LabelOcrJob $j) use ($pageToFormId, $formsById, $liveMap, &$formErrorsByFormId): array {
+            $formSummary = null;
             $restricted = false;
             if ($j->scope === 'page' && is_array($j->target_ids)) {
                 foreach ($j->target_ids as $pid) {
-                    $pg = $pagesById->get((int) $pid);
-                    if ($pg?->form !== null) {
-                        if (! $this->permissions->isRosterTemplate($pg->form->template_id) || $canViewPii) {
-                            $formLink = [
-                                'id' => $pg->form->id,
-                                'label' => $pg->form->code ?: ($pg->form->meta['source_filename'] ?? ('#OCR-' . $pg->form->id)),
-                                'url' => route('labeler.ocr.forms.show', $pg->form->id),
-                            ];
-                        } else {
-                            $restricted = true;
-                        }
-                        break;
+                    $fid = $pageToFormId->get((int) $pid);
+                    if ($fid === null) {
+                        continue;
                     }
+                    $form = $formsById->get((int) $fid);
+                    if ($form !== null) {
+                        $formSummary = $this->serializeFormSummary($form);
+                        if ($j->status === 'failed' && ! empty($j->error) && ! isset($formErrorsByFormId[$form->id])) {
+                            $formErrorsByFormId[$form->id] = (string) $j->error;
+                        }
+                    } else {
+                        $restricted = true;
+                    }
+                    break;
                 }
             }
 
-            $isActive = in_array($j->status, ['queued', 'processing'], true);
-            $live = $isActive ? ($liveMap[(string) $j->id] ?? null) : null;
-            $progress = is_array($live)
-                ? max((int) $j->progress, (int) ($live['progress'] ?? 0))
-                : (int) $j->progress;
-            $stage = is_array($live) && ! empty($live['stage'])
+            $isProcessing = $j->status === 'processing';
+            $live = $isProcessing ? ($liveMap[(string) $j->id] ?? null) : null;
+            $progress = $isProcessing
+                ? (is_array($live) ? max((int) $j->progress, (int) ($live['progress'] ?? 0)) : (int) $j->progress)
+                : ($j->status === 'completed' ? 100 : ($j->status === 'queued' ? 0 : (int) $j->progress));
+            $stage = $isProcessing && is_array($live) && ! empty($live['stage'])
                 ? (string) $live['stage']
-                : ($j->status === 'queued' ? 'Đang chờ hàng đợi...' : ($j->status === 'processing' ? 'Đang xử lý OCR...' : null));
+                : ($j->status === 'queued' ? 'Đang chờ hàng đợi...' : ($isProcessing ? 'Đang xử lý OCR...' : null));
 
             return [
                 'id' => $j->id,
@@ -610,28 +598,34 @@ class OcrFormController extends Controller
                 'status' => $j->status,
                 'progress' => $progress,
                 'stage' => $stage,
-                'pages_done' => is_array($live) ? (int) ($live['pages_done'] ?? 0) : 0,
-                'total_pages' => is_array($live) ? (int) ($live['total_pages'] ?? 0) : 0,
+                'pages_done' => $isProcessing && is_array($live) ? (int) ($live['pages_done'] ?? 0) : 0,
+                'total_pages' => $isProcessing && is_array($live) ? (int) ($live['total_pages'] ?? 0) : 0,
                 'error' => $restricted ? null : $j->error,
-                'form' => $formLink,
+                'form' => $formSummary,
                 'delete_url' => $restricted ? null : route('labeler.ocr.jobs.destroy', $j->id),
                 'updated_at' => $j->updated_at?->toIso8601String(),
             ];
         })->values();
 
-        $activeCount = $canViewPii
-            ? LabelOcrJob::query()
-                ->whereIn('status', ['queued', 'processing'])
-                ->count()
-            : LabelOcrJob::query()
-                ->whereIn('status', ['queued', 'processing'])
-                ->get(['id', 'scope', 'target_ids'])
-                ->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))
-                ->count();
+        $serializedForms = [];
+        foreach ($requestedFormIds as $rfid) {
+            $form = $formsById->get($rfid);
+            if ($form !== null) {
+                $serializedForms[(string) $rfid] = $this->serializeFormSummary(
+                    $form,
+                    $formErrorsByFormId[$rfid] ?? null
+                );
+            }
+        }
+
+        $activeCount = $this->countVisibleActiveJobs($user, $canViewPii);
+        $statusCounts = $this->computeStatusCounts($this->buildFilteredFormQuery($request, $user));
 
         return response()->json([
             'success' => true,
             'active_count' => $activeCount,
+            'status_counts' => $statusCounts,
+            'forms' => $serializedForms,
             'jobs' => $serializedJobs,
         ]);
     }
@@ -692,6 +686,175 @@ class OcrFormController extends Controller
         }
 
         return redirect()->back()->with('success', $msg);
+    }
+
+    private function buildFilteredFormQuery(Request $request, ?\App\Models\User $user)
+    {
+        $baseQuery = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $user);
+
+        if ($request->filled('template_id')) {
+            $baseQuery->where('template_id', (string) $request->input('template_id'));
+        }
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->input('search'));
+            $baseQuery->where(function ($q) use ($search): void {
+                $q->where('code', 'like', "%{$search}%")
+                    ->orWhere('location', 'like', "%{$search}%")
+                    ->orWhere('surveyor', 'like', "%{$search}%")
+                    ->orWhere('template_id', 'like', "%{$search}%");
+            });
+        }
+
+        return $baseQuery;
+    }
+
+    /**
+     * @return array{all: int, pending: int, ready: int, needs_review: int, approved: int, error: int}
+     */
+    private function computeStatusCounts($baseQuery): array
+    {
+        $rawCounts = (clone $baseQuery)
+            ->selectRaw('status, COUNT(*) as total')
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
+        return [
+            'all' => (int) $rawCounts->sum(),
+            'pending' => (int) ($rawCounts['pending'] ?? 0) + (int) ($rawCounts['processing'] ?? 0),
+            'ready' => (int) ($rawCounts['ready'] ?? 0),
+            'needs_review' => (int) ($rawCounts['needs_review'] ?? 0),
+            'approved' => (int) ($rawCounts['approved'] ?? 0),
+            'error' => (int) ($rawCounts['error'] ?? 0),
+        ];
+    }
+
+    private function countVisibleActiveJobs(?\App\Models\User $user, bool $canViewPii): int
+    {
+        if ($canViewPii) {
+            return LabelOcrJob::query()
+                ->whereIn('status', ['queued', 'processing'])
+                ->count();
+        }
+
+        return LabelOcrJob::query()
+            ->whereIn('status', ['queued', 'processing'])
+            ->get(['id', 'scope', 'target_ids'])
+            ->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))
+            ->count();
+    }
+
+    /**
+     * Lấy đầy đủ các tác vụ đang xử lý/chờ (lên tới 60 tác vụ cho batch lớn) kèm các tác vụ vừa hoàn tất/lỗi.
+     *
+     * @return Collection<int, LabelOcrJob>
+     */
+    private function fetchProgressJobs(?\App\Models\User $user, bool $canViewPii, int $finishedLimit = 25): Collection
+    {
+        $cols = ['id', 'scope', 'target_ids', 'status', 'progress', 'error', 'updated_at'];
+
+        $processingJobs = LabelOcrJob::query()
+            ->where('status', 'processing')
+            ->orderBy('id')
+            ->take($canViewPii ? 20 : 60)
+            ->get($cols);
+
+        $queuedJobs = LabelOcrJob::query()
+            ->where('status', 'queued')
+            ->orderBy('id')
+            ->take($canViewPii ? 60 : 120)
+            ->get($cols);
+
+        $finishedJobs = LabelOcrJob::query()
+            ->whereIn('status', ['completed', 'failed'])
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->take($canViewPii ? $finishedLimit : $finishedLimit * 3)
+            ->get($cols);
+
+        if (! $canViewPii) {
+            $processingJobs = $processingJobs->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))->values();
+            $queuedJobs = $queuedJobs->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))->values();
+            $finishedJobs = $finishedJobs->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))->values();
+        }
+
+        return $processingJobs
+            ->take(20)
+            ->concat($queuedJobs->take(60))
+            ->concat($finishedJobs->take($finishedLimit))
+            ->unique('id')
+            ->values();
+    }
+
+    /**
+     * Chọn tối đa $limit tác vụ hiển thị trong khung "Hàng đợi gần đây":
+     * luôn ưu tiên tác vụ đang chạy, kế đến tác vụ vừa xong/lỗi và lượt chờ kế tiếp.
+     *
+     * @param  Collection<int, LabelOcrJob>  $jobs
+     * @return array{0: Collection<int, LabelOcrJob>, 1: int}
+     */
+    private function selectSidebarJobs(Collection $jobs, int $limit = 6): array
+    {
+        $processing = $jobs->where('status', 'processing')->values();
+        $queued = $jobs->where('status', 'queued')->values();
+        $finished = $jobs->whereIn('status', ['completed', 'failed'])->values();
+
+        $selected = $processing->take($limit);
+        $remaining = max(0, $limit - $selected->count());
+
+        if ($remaining > 0) {
+            $reserveForQueued = $queued->isNotEmpty() ? min(2, $queued->count(), $remaining) : 0;
+            $finishedTake = min($finished->count(), max(0, $remaining - $reserveForQueued));
+            $selected = $selected->concat($finished->take($finishedTake));
+            $remaining = max(0, $limit - $selected->count());
+        }
+
+        $queuedShown = 0;
+        if ($remaining > 0 && $queued->isNotEmpty()) {
+            $queuedSlice = $queued->take($remaining);
+            $queuedShown = $queuedSlice->count();
+            $selected = $selected->concat($queuedSlice);
+            $remaining = max(0, $limit - $selected->count());
+        }
+
+        if ($remaining > 0 && $finished->count() > 0) {
+            $alreadyIds = $selected->pluck('id')->all();
+            $extraFinished = $finished->reject(fn (LabelOcrJob $j) => in_array($j->id, $alreadyIds, true))->take($remaining);
+            $selected = $selected->concat($extraFinished);
+        }
+
+        $hiddenQueuedCount = max(0, $queued->count() - $queuedShown);
+
+        return [$selected->values(), $hiddenQueuedCount];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeFormSummary(LabelOcrForm $form, ?string $error = null): array
+    {
+        $statusKey = (string) $form->status;
+        $translated = __('ocr.form_statuses.' . $statusKey, [], 'vi');
+        $statusLabel = $translated === 'ocr.form_statuses.' . $statusKey ? $statusKey : $translated;
+        $displayCode = $form->code ?: ('#OCR-' . $form->id);
+        $sourceName = is_array($form->meta) ? ($form->meta['source_filename'] ?? null) : null;
+
+        return [
+            'id' => $form->id,
+            'code' => $displayCode,
+            'template_id' => strtoupper((string) $form->template_id),
+            'label' => $form->code ?: ($sourceName ?: $displayCode),
+            'url' => route('labeler.ocr.forms.show', $form->id),
+            'status' => $statusKey,
+            'status_label' => $statusLabel,
+            'pages_count' => (int) ($form->pages_count ?? 0),
+            'fields_count' => (int) ($form->fields_count ?? 0),
+            'approved_fields_count' => (int) ($form->approved_fields_count ?? 0),
+            'reviewed_fields_count' => (int) ($form->reviewed_fields_count ?? 0),
+            'low_conf_fields_count' => (int) ($form->low_conf_fields_count ?? 0),
+            'red_marks_count' => (int) ($form->red_marks_count ?? 0),
+            'error' => $error,
+        ];
     }
 
     private function isJobVisibleToUser(LabelOcrJob $job, ?\App\Models\User $user): bool
