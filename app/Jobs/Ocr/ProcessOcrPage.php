@@ -297,7 +297,6 @@ class ProcessOcrPage implements ShouldQueue
                     ], static fn ($v) => $v !== null)),
                 ]);
 
-                $template = $statusService->getTemplateForForm($activeForm);
                 foreach (($pageData['fields'] ?? []) as $fieldData) {
                     if (! is_array($fieldData) || empty($fieldData['field_key'])) {
                         continue;
@@ -314,9 +313,7 @@ class ProcessOcrPage implements ShouldQueue
                         $fieldPageNo,
                         $fieldData,
                         $usedModelId,
-                        $job->created_by,
-                        $template,
-                        $statusService
+                        $job->created_by
                     );
                 }
 
@@ -376,9 +373,7 @@ class ProcessOcrPage implements ShouldQueue
         int $pageNo,
         array $fieldData,
         ?int $modelId,
-        ?int $userId,
-        mixed $template,
-        OcrFormStatusService $statusService
+        ?int $userId
     ): void {
         $fieldKey = (string) $fieldData['field_key'];
         $ocrText = isset($fieldData['ocr_text']) ? UnicodeNormalizer::nfc((string) $fieldData['ocr_text']) : null;
@@ -427,9 +422,6 @@ class ProcessOcrPage implements ShouldQueue
             ], $attributes));
         }
 
-        $def = $statusService->findFieldDefinition($template, $fieldKey);
-        $warning = $statusService->validatePostOcrField($def, $ocrText);
-
         LabelOcrFieldEvent::create([
             'field_id' => $field->id,
             'user_id' => $userId,
@@ -439,7 +431,6 @@ class ProcessOcrPage implements ShouldQueue
             'meta' => array_filter([
                 'model_id' => $modelId,
                 'align_score' => $fieldData['align_score'] ?? null,
-                'warning' => $warning,
             ], static fn ($v) => $v !== null),
         ]);
     }

@@ -1482,13 +1482,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
 
-            if (field.post_check_warning) {
-                const warnBox = document.createElement('div');
-                warnBox.className = 'small text-danger fw-semibold';
-                warnBox.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i>' + escapeHtml(field.post_check_warning);
-                card.appendChild(warnBox);
-            }
-
             // Vùng nội dung theo kiểu trường
             if (field.type === 'signature') {
                 const inkVal = field.ink_ratios && typeof field.ink_ratios.ink === 'number' ? field.ink_ratios.ink : 0;
