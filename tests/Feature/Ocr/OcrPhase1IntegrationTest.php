@@ -199,6 +199,7 @@ class OcrPhase1IntegrationTest extends TestCase
     {
         Storage::fake('ocr');
         config(['services.ocr.queue_connection' => 'sync']);
+        $this->seed(OcrModelSeeder::class);
         $this->seedB1Template();
 
         $manager = $this->createUserWithRole('manager', 'Cán bộ', '2002');

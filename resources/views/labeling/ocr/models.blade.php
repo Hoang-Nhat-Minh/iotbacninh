@@ -70,6 +70,21 @@
             @endif
         </div>
 
+        @if (($enabledModelsCount ?? 0) === 0)
+            <div class="alert alert-danger d-flex flex-wrap align-items-center gap-2 mb-3" role="alert" id="ocr-no-active-model-alert">
+                <i class="bi bi-exclamation-octagon-fill fs-5"></i>
+                <div>
+                    @if (($kindCounts['all'] ?? 0) === 0)
+                        <strong>Chưa có mô hình OCR nào trong hệ thống.</strong>
+                        Hãy bấm <strong>+ Thêm mô hình</strong> để cấu hình và bật ít nhất 1 mô hình trước khi tải phiếu lên.
+                    @else
+                        <strong>Hiện chưa có mô hình OCR nào đang bật.</strong>
+                        Hệ thống sẽ không thể xử lý phiếu tải lên hoặc OCR lại cho đến khi bạn bật ít nhất 1 mô hình bên dưới.
+                    @endif
+                </div>
+            </div>
+        @endif
+
         <div class="ocr-shell p-4 d-flex flex-column gap-3 mb-3">
             @if ($showKindFilter)
                 <div class="ocr-chip-row">

@@ -298,6 +298,17 @@ class OcrFormController extends Controller
             if (in_array($chosenModel->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($chosenModel)) {
                 abort(422, 'Mô hình Online được chọn chưa có API key.');
             }
+        } else {
+            $defaultModel = $this->modelService->resolveDefaultModel(
+                $templateHint,
+                userId: $user?->id
+            );
+            if ($defaultModel === null) {
+                abort(422, OcrModelService::NO_ENABLED_MODEL_MESSAGE);
+            }
+            if (in_array($defaultModel->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($defaultModel)) {
+                abort(422, "Mô hình mặc định \"{$defaultModel->name}\" chưa có API key. Vui lòng nhập API key hoặc bật mô hình khác tại mục Mô hình OCR.");
+            }
         }
 
         $batch = LabelOcrBatch::create([
@@ -393,6 +404,14 @@ class OcrFormController extends Controller
         $user = Auth::user();
         if ($this->permissions->isRosterTemplate($form->template_id) && ! $this->permissions->canViewPii($user)) {
             abort(403, 'Bạn không có quyền thao tác trên danh sách chứa thông tin cá nhân.');
+        }
+
+        if ($this->modelService->resolveDefaultModel($form->template_id, userId: $form->created_by) === null) {
+            if ($request->expectsJson()) {
+                abort(422, OcrModelService::NO_ENABLED_MODEL_MESSAGE);
+            }
+
+            return back()->with('warning', OcrModelService::NO_ENABLED_MODEL_MESSAGE);
         }
 
         $pages = $form->pages()->where('status', 'error')->get();

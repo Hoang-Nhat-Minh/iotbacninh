@@ -82,12 +82,16 @@ class ProcessOcrPage implements ShouldQueue
                 $form->created_by
             );
 
+            if ($model === null) {
+                throw new OcrServiceException(OcrModelService::NO_ENABLED_MODEL_MESSAGE);
+            }
+
             // Chặn gửi danh sách (DS5/DS6) lên mô hình online -> chuyển sang local dự phòng
-            if ($model !== null && $model->kind === 'online' && $modelService->isFieldBlockedFromOnline($templateForGuard, '*', $effectiveTemplateId)) {
+            if ($model->kind === 'online' && $modelService->isFieldBlockedFromOnline($templateForGuard, '*', $effectiveTemplateId)) {
                 $model = $modelService->resolveFallbackLocalModel($model) ?? $model;
             }
 
-            if ($model !== null && $model->kind === 'online' && ! $modelService->consumeRateLimit($model)) {
+            if ($model->kind === 'online' && ! $modelService->consumeRateLimit($model)) {
                 $fallback = $modelService->resolveFallbackLocalModel($model);
                 if ($fallback !== null) {
                     $model = $fallback;
@@ -96,7 +100,11 @@ class ProcessOcrPage implements ShouldQueue
                 }
             }
 
-            if ($model !== null && $model->kind === 'online') {
+            if (in_array($model->provider, ['openai_compatible', 'llamaparse'], true) && ! $modelService->hasApiKey($model)) {
+                throw new OcrServiceException("Mô hình \"{$model->name}\" chưa có API key. Vui lòng cập nhật API key tại mục Mô hình OCR.");
+            }
+
+            if ($model->kind === 'online') {
                 $blockPii = $modelService->isPiiBlockedOnline();
                 $localFallback = $modelService->resolveFallbackLocalModel($model);
                 $modelConfig = $modelService->buildServiceConfig($model, [
@@ -104,10 +112,8 @@ class ProcessOcrPage implements ShouldQueue
                     'pii_field_keys' => $blockPii ? $modelService->getPiiFieldKeys($templateForGuard, $effectiveTemplateId) : [],
                     'local_fallback' => $localFallback !== null ? $modelService->buildServiceConfig($localFallback) : null,
                 ]);
-            } elseif ($model !== null) {
-                $modelConfig = $modelService->buildServiceConfig($model);
             } else {
-                $modelConfig = ['provider' => 'local_openai', 'kind' => 'local', 'config' => []];
+                $modelConfig = $modelService->buildServiceConfig($model);
             }
 
             $templateSchemaPayload = null;

@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Storage;
 
 class OcrModelService
 {
+    public const NO_ENABLED_MODEL_MESSAGE = 'Chưa có mô hình OCR nào đang bật. Vui lòng bật mô hình tại mục Mô hình OCR hoặc liên hệ quản trị viên.';
+
     private const SETTINGS_FILE = '_settings.json';
 
     public function __construct(

@@ -239,8 +239,8 @@
                                     </td>
                                     <td class="text-end">
                                         <div class="d-inline-flex align-items-center gap-1">
-                                            @if (in_array($form->status, ['error', 'pending', 'processing'], true))
                                                 <form action="{{ route('labeler.ocr.forms.retry', $form) }}" method="POST" class="m-0">
+                                            @if ($enabledModels->isNotEmpty() && in_array($form->status, ['error', 'pending', 'processing'], true))
                                                     @csrf
                                                     <button type="submit" class="btn btn-outline-warning btn-sm" title="Chạy OCR lại">
                                                         <i class="bi bi-arrow-clockwise"></i>
@@ -302,6 +302,22 @@
 
                 <div id="ocr-upload-feedback" class="d-none"></div>
 
+                @if ($enabledModels->isEmpty())
+                    <div class="alert alert-danger py-2 px-3 small mb-0" role="alert" id="ocr-upload-no-model-alert">
+                        <div class="fw-semibold mb-1">
+                            <i class="bi bi-exclamation-octagon-fill me-1"></i>Chưa có mô hình OCR nào đang bật
+                        </div>
+                        @if ($isAdmin ?? false)
+                            <div>
+                                Hệ thống chưa thể nhận dạng phiếu mới.
+                                <a href="{{ route('labeler.ocr.models.index') }}" class="alert-link">Bật mô hình OCR &rarr;</a>
+                            </div>
+                        @else
+                            <div>Hệ thống chưa thể nhận dạng phiếu mới. Vui lòng liên hệ quản trị viên để bật mô hình OCR.</div>
+                        @endif
+                    </div>
+                @endif
+
                 <div class="d-flex flex-column gap-2">
                     <div>
                         <div class="d-flex justify-content-between align-items-center mb-1">
@@ -324,13 +340,17 @@
                     </div>
                     <div>
                         <label class="form-label mb-1 small fw-semibold" for="ocr-upload-model">2. Mô hình OCR</label>
-                        <select id="ocr-upload-model" class="form-select">
-                            <option value="" {{ ($uploadDefaults['model_id'] ?? null) === null ? 'selected' : '' }}>Mặc định theo mẫu</option>
-                            @foreach ($enabledModels as $m)
-                                <option value="{{ $m->id }}" {{ (int) ($uploadDefaults['model_id'] ?? 0) === (int) $m->id ? 'selected' : '' }}>
-                                    [{{ $m->kind === 'online' ? 'Online' : 'Local' }}] {{ $m->name }}
-                                </option>
-                            @endforeach
+                        <select id="ocr-upload-model" class="form-select" @disabled($enabledModels->isEmpty())>
+                            @if ($enabledModels->isEmpty())
+                                <option value="">Chưa có mô hình OCR nào đang bật</option>
+                            @else
+                                <option value="" {{ ($uploadDefaults['model_id'] ?? null) === null ? 'selected' : '' }}>Mặc định theo mẫu</option>
+                                @foreach ($enabledModels as $m)
+                                    <option value="{{ $m->id }}" {{ (int) ($uploadDefaults['model_id'] ?? 0) === (int) $m->id ? 'selected' : '' }}>
+                                        [{{ $m->kind === 'online' ? 'Online' : 'Local' }}] {{ $m->name }}
+                                    </option>
+                                @endforeach
+                            @endif
                         </select>
                     </div>
                     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 pt-1">
@@ -359,38 +379,40 @@
                     </div>
                 </div>
 
-                <input type="file" id="ocr-file-input" class="d-none" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,image/*,application/pdf">
-                <input type="file" id="ocr-camera-input" class="d-none" accept="image/*" capture="environment">
+                @if ($enabledModels->isNotEmpty())
+                    <input type="file" id="ocr-file-input" class="d-none" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,image/*,application/pdf">
+                    <input type="file" id="ocr-camera-input" class="d-none" accept="image/*" capture="environment">
 
-                <div class="ocr-dropzone" id="ocr-dropzone" role="button" tabindex="0" aria-label="Kéo thả hoặc bấm để chọn tệp">
-                    <i class="bi bi-cloud-arrow-up ocr-dropzone-icon"></i>
-                    <div class="fw-semibold" style="font-size: 15px;">Bấm hoặc kéo thả ảnh / PDF</div>
-                    <div class="text-muted" style="font-size: 13px;">PNG, JPG, WEBP hoặc PDF nhiều trang</div>
-                    <div class="d-flex flex-wrap justify-content-center gap-2 mt-1">
-                        <button type="button" class="btn btn-primary-gradient btn-sm" id="ocr-browse-btn">
-                            <i class="bi bi-folder2-open"></i>
-                            <span>Chọn tệp</span>
-                        </button>
-                        <button type="button" class="btn btn-outline-secondary btn-sm" id="ocr-toggle-camera-btn">
-                            <i class="bi bi-camera"></i>
-                            <span>Chụp ảnh</span>
-                        </button>
+                    <div class="ocr-dropzone" id="ocr-dropzone" role="button" tabindex="0" aria-label="Kéo thả hoặc bấm để chọn tệp">
+                        <i class="bi bi-cloud-arrow-up ocr-dropzone-icon"></i>
+                        <div class="fw-semibold" style="font-size: 15px;">Bấm hoặc kéo thả ảnh / PDF</div>
+                        <div class="text-muted" style="font-size: 13px;">PNG, JPG, WEBP hoặc PDF nhiều trang</div>
+                        <div class="d-flex flex-wrap justify-content-center gap-2 mt-1">
+                            <button type="button" class="btn btn-primary-gradient btn-sm" id="ocr-browse-btn">
+                                <i class="bi bi-folder2-open"></i>
+                                <span>Chọn tệp</span>
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="ocr-toggle-camera-btn">
+                                <i class="bi bi-camera"></i>
+                                <span>Chụp ảnh</span>
+                            </button>
+                        </div>
                     </div>
-                </div>
 
-                <div class="ocr-camera-box d-none" id="ocr-camera-preview">
-                    <video id="ocr-camera-video" class="d-none w-100 h-100" style="object-fit: cover;" autoplay playsinline></video>
-                    <div class="ocr-camera-paper"></div>
-                    <div class="ocr-camera-corner tl"></div>
-                    <div class="ocr-camera-corner tr"></div>
-                    <div class="ocr-camera-corner bl"></div>
-                    <div class="ocr-camera-corner br"></div>
-                    <button type="button" class="btn btn-light btn-sm position-absolute" style="right: 12px; bottom: 10px; z-index: 3;" id="ocr-camera-snap-btn">
-                        <i class="bi bi-camera-fill"></i>
-                        <span>Chụp ngay</span>
-                    </button>
-                    <div class="ocr-camera-hint">Căn 4 góc phiếu vào khung rồi bấm Chụp ngay</div>
-                </div>
+                    <div class="ocr-camera-box d-none" id="ocr-camera-preview">
+                        <video id="ocr-camera-video" class="d-none w-100 h-100" style="object-fit: cover;" autoplay playsinline></video>
+                        <div class="ocr-camera-paper"></div>
+                        <div class="ocr-camera-corner tl"></div>
+                        <div class="ocr-camera-corner tr"></div>
+                        <div class="ocr-camera-corner bl"></div>
+                        <div class="ocr-camera-corner br"></div>
+                        <button type="button" class="btn btn-light btn-sm position-absolute" style="right: 12px; bottom: 10px; z-index: 3;" id="ocr-camera-snap-btn">
+                            <i class="bi bi-camera-fill"></i>
+                            <span>Chụp ngay</span>
+                        </button>
+                        <div class="ocr-camera-hint">Căn 4 góc phiếu vào khung rồi bấm Chụp ngay</div>
+                    </div>
+                @endif
 
                 <div class="d-flex flex-column gap-2 mt-1">
                     <div class="ocr-section-kicker">Hàng đợi gần đây</div>

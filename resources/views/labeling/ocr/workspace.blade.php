@@ -69,6 +69,19 @@
                             <span>OCR lại trang</span>
                         </button>
                     </div>
+                @elseif ($canApprove)
+                    <a href="{{ route('labeler.ocr.models.index') }}"
+                        class="ocr-badge ocr-badge-needs_review text-decoration-none"
+                        title="Chưa có mô hình OCR nào đang bật — bấm để mở trang Mô hình OCR">
+                        <i class="bi bi-exclamation-triangle-fill"></i>
+                        <span>Chưa bật mô hình OCR</span>
+                    </a>
+                @else
+                    <span class="ocr-badge ocr-badge-needs_review"
+                        title="Liên hệ quản trị viên để bật mô hình OCR">
+                        <i class="bi bi-exclamation-triangle-fill"></i>
+                        <span>Chưa bật mô hình OCR</span>
+                    </span>
                 @endif
 
                 <button type="button" class="btn btn-outline-secondary" id="ocr-btn-open-assign" data-bs-toggle="modal" data-bs-target="#ocrAssignPageModal" title="Gán lại mẫu phiếu hoặc số trang">
