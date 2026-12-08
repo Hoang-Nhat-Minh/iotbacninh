@@ -1302,6 +1302,14 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // First money/count number in a handwritten value ("252.000 đồng" → 252000); null when there is none.
+    function parseHandwrittenNumber(value) {
+        const m = String(value || '').match(/\d{1,3}(?:[.,\s]\d{3})+(?!\d)|\d+/);
+        if (!m) return null;
+        const n = Number(m[0].replace(/\D+/g, ''));
+        return Number.isFinite(n) && n < 1e12 ? n : null;
+    }
+
     function renderRosterTable() {
         fieldsContainer.innerHTML = '';
         const rows = (state.template && state.template.schema && Array.isArray(state.template.schema.rows))
@@ -1313,39 +1321,41 @@ document.addEventListener('DOMContentLoaded', function () {
         const liveValues = new Map();
         rosterInputs.forEach((inp, id) => liveValues.set(id, inp.value));
         rosterInputs.clear();
-        const valueOf = f => (liveValues.has(f.id) ? liveValues.get(f.id) : (f.value || ''));
+        const valueOf = f => (rosterInputs.has(f.id) ? rosterInputs.get(f.id).value
+            : (liveValues.has(f.id) ? liveValues.get(f.id) : (f.value || '')));
+        // Masked PII ("[Đã ẩn dữ liệu cá nhân]") is not handwriting the reviewer can see or edit.
+        const hasTextIn = f => !f.pii_masked && String(valueOf(f)).trim() !== '';
 
-        // A row counts as filled when it has text, or (for PII cells kept off online OCR) handwriting ink.
         const rowInfos = rows.map(function (r, idx) {
             const stt = r.stt || (idx + 1);
             const prefix = 'row_' + String(stt).padStart(2, '0');
-            const nameField = fieldByKey.get(prefix + '.ho_ten');
-            const roleField = fieldByKey.get(prefix + '.chuc_vu_don_vi');
-            const phoneField = fieldByKey.get(prefix + '.so_dien_thoai');
+            const textFields = ['ho_ten', 'chuc_vu_don_vi', 'so_dien_thoai'].map(k => fieldByKey.get(prefix + '.' + k));
             const sigField = fieldByKey.get(prefix + '.ky_nhan');
-            const textFields = [nameField, roleField, phoneField].filter(Boolean);
-            const signed = sigField ? (sigField.value === 'signed' || (sigField.ink_ratios && sigField.ink_ratios.signed > 0.08)) : Boolean(r.signed);
-            const hasText = textFields.some(f => String(valueOf(f)).trim() !== '');
-            const inkKnown = textFields.some(f => f.ink_ratios && typeof f.ink_ratios.ink === 'number');
-            const hasInk = textFields.some(f => f.ink_ratios && Number(f.ink_ratios.ink) >= ROSTER_INK_MIN);
-            const filled = hasText || hasInk;
-            return { r: r, stt: stt, nameField: nameField, roleField: roleField, phoneField: phoneField, signed: signed, filled: filled, inkKnown: inkKnown };
+            const present = textFields.filter(Boolean);
+            return {
+                r: r,
+                stt: stt,
+                textFields: textFields,
+                signed: sigField ? sigField.value === 'signed' : Boolean(r.signed),
+                inkKnown: present.some(f => f.ink_ratios && typeof f.ink_ratios.ink === 'number'),
+                hasInk: present.some(f => f.ink_ratios && Number(f.ink_ratios.ink) >= ROSTER_INK_MIN)
+            };
         });
-        // Forms OCR'd before text cells carried ink data cannot tell blank rows apart (the signature cell
-        // misfires on table lines), so they keep every row rather than risk hiding a handwritten one.
+        // A row is filled when it has handwriting ink or text (typed or OCR'd).
+        const isFilled = info => info.hasInk || info.textFields.some(f => f && hasTextIn(f));
+        // Forms OCR'd before cells carried ink data cannot tell blank rows apart (the old signature check
+        // misfired on table lines), so they keep every row rather than risk hiding a handwritten one.
         const legacyNoInk = !rowInfos.some(i => i.inkKnown);
-
-        const isVisible = info => legacyNoInk || info.filled || rosterShowEmptyRows || rosterRevealedRows.has(info.stt);
+        const isVisible = info => legacyNoInk || rosterShowEmptyRows || rosterRevealedRows.has(info.stt) || isFilled(info);
         const visibleRows = rowInfos.filter(isVisible);
-        const filledCount = rowInfos.filter(i => i.filled).length;
         const hiddenRows = rowInfos.filter(i => !isVisible(i));
-        const emptyCount = rowInfos.length - filledCount;
+        const emptyCount = rowInfos.filter(i => !isFilled(i)).length;
 
         const card = document.createElement('div');
         card.className = 'ocr-field-card';
         card.innerHTML =
             '<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">' +
-                '<span class="fw-bold">Bảng danh sách ký nhận (' + (legacyNoInk ? rows.length + ' dòng' : filledCount + '/' + rows.length + ' dòng có dữ liệu') + ')</span>' +
+                '<span class="fw-bold" data-roster-title></span>' +
                 '<span class="small text-muted">Định mức ' + unitAmount.toLocaleString('vi-VN') + ' đ/người</span>' +
             '</div>' +
             '<div class="d-flex align-items-center flex-wrap gap-2 mb-2">' +
@@ -1359,67 +1369,105 @@ document.addEventListener('DOMContentLoaded', function () {
                     : 'Chỉ hiện dòng có chữ viết tay; dòng trống được ẩn.') + '</span>' +
             '</div>';
 
+        const inputHtml = function (f, extraClass, fallback) {
+            if (!f) return '<input type="text" class="form-control form-control-sm ' + extraClass + '" value="' + escapeAttr(fallback || '') + '" disabled>';
+            return '<input type="text" class="form-control form-control-sm ocr-roster-input ' + extraClass + '" data-field-id="' + f.id + '" value="' +
+                escapeAttr(f.pii_masked ? (f.value || '') : valueOf(f)) + '"' + (f.pii_masked ? ' disabled' : '') + '>';
+        };
+        const signedBadge = signed => '<span class="ocr-badge ' + (signed ? 'ocr-badge-approved' : 'ocr-badge-pending') + '">' + (signed ? 'Đã ký' : 'Chưa ký') + '</span>';
+
         const wrap = document.createElement('div');
         wrap.className = 'table-responsive';
         const tbl = document.createElement('table');
         tbl.className = 'ocr-roster-table';
         tbl.innerHTML = '<thead><tr><th>STT</th><th>Họ và tên</th><th>Chức vụ / Đơn vị</th><th>SĐT</th><th>Mã phiếu</th><th>Số tiền</th><th>Ký nhận</th></tr></thead>';
-
         const tbody = document.createElement('tbody');
-        let signedCount = 0;
 
         visibleRows.forEach(function (info) {
             const r = info.r;
             const stt = info.stt;
-            const nameField = info.nameField;
-            const roleField = info.roleField;
-            const phoneField = info.phoneField;
-            const signed = info.signed;
-            // Blank rows are often flagged "signed" by table lines; only rows with handwriting or typed text count.
-            if (signed && (legacyNoInk || info.filled)) signedCount++;
-
+            const [nameField, roleField, phoneField] = info.textFields;
             const code = r.ma_phieu || ('B3-' + String(stt).padStart(2, '0'));
             const linked = state.linkedForms ? state.linkedForms[code] : null;
+            const nameValue = nameField && !nameField.pii_masked ? String(valueOf(nameField)) : '';
+            const nameMismatch = linked && linked.name && nameValue && linked.name.trim().toLowerCase() !== nameValue.trim().toLowerCase();
             const tr = document.createElement('tr');
             tr.dataset.rosterStt = String(stt);
-            if (!legacyNoInk && !info.filled) tr.className = 'table-light';
-
-            const nameValue = nameField ? String(valueOf(nameField)) : '';
-            const nameMismatch = linked && linked.name && nameValue && linked.name.trim().toLowerCase() !== nameValue.trim().toLowerCase();
-
+            if (!legacyNoInk && !isFilled(info)) tr.className = 'table-light';
             tr.innerHTML =
                 '<td class="mono">' + escapeHtml(stt) + '</td>' +
-                '<td><input type="text" class="form-control form-control-sm ocr-roster-input" data-field-id="' + (nameField ? nameField.id : '') + '" value="' + escapeAttr(nameField ? nameValue : (r.ho_ten || '')) + '">' +
-                (nameMismatch ? '<div class="text-danger small mt-1">Khác tên phiếu ' + escapeHtml(code) + ': ' + escapeHtml(linked.name) + '</div>' : '') + '</td>' +
-                '<td><input type="text" class="form-control form-control-sm ocr-roster-input" data-field-id="' + (roleField ? roleField.id : '') + '" value="' + escapeAttr(roleField ? valueOf(roleField) : (r.chuc_vu_don_vi || '')) + '"></td>' +
-                '<td><input type="text" class="form-control form-control-sm mono ocr-roster-input" data-field-id="' + (phoneField ? phoneField.id : '') + '" value="' + escapeAttr(phoneField ? valueOf(phoneField) : (r.so_dien_thoai || '')) + '"></td>' +
+                '<td>' + inputHtml(nameField, '', r.ho_ten) +
+                    (nameMismatch ? '<div class="text-danger small mt-1">Khác tên phiếu ' + escapeHtml(code) + ': ' + escapeHtml(linked.name) + '</div>' : '') + '</td>' +
+                '<td>' + inputHtml(roleField, '', r.chuc_vu_don_vi) + '</td>' +
+                '<td>' + inputHtml(phoneField, 'mono', r.so_dien_thoai) + '</td>' +
                 '<td class="mono">' + (linked ? '<a href="' + escapeAttr(linked.url) + '" class="fw-semibold">' + escapeHtml(code) + '</a>' : escapeHtml(code)) + '</td>' +
                 '<td class="mono text-end">' + unitAmount.toLocaleString('vi-VN') + '</td>' +
-                '<td><span class="ocr-badge ' + (signed ? 'ocr-badge-approved' : 'ocr-badge-pending') + '">' + (signed ? 'Đã ký' : 'Chưa ký') + '</span></td>';
-
+                '<td>' + signedBadge(info.signed) + '</td>';
             tbody.appendChild(tr);
         });
-
         if (visibleRows.length === 0) {
             const tr = document.createElement('tr');
             tr.innerHTML = '<td colspan="7" class="text-center text-muted py-4">Chưa phát hiện dòng nào có chữ viết tay. Bấm <strong>+ Thêm dòng</strong> để nhập tay.</td>';
             tbody.appendChild(tr);
         }
-
         tbl.appendChild(tbody);
         wrap.appendChild(tbl);
         card.appendChild(wrap);
 
-        const totalMoney = signedCount * unitAmount;
-        const sumField = state.fields.find(f => f.field_key === 'tong_so_tien');
-        const handwrittenTotal = sumField ? Number(String(sumField.value || '').replace(/\D+/g, '')) : 0;
-        const mismatch = sumField && handwrittenTotal > 0 && handwrittenTotal !== totalMoney;
+        // Footer of the paper list (totals, date, sign-offs): editable here, since the roster view replaces the field cards.
+        const footerFields = state.fields.filter(f => !/^row_\d+\./.test(f.field_key));
+        if (footerFields.length > 0) {
+            const footerBox = document.createElement('div');
+            footerBox.className = 'mt-3';
+            footerBox.innerHTML = '<div class="fw-bold mb-2">Phần cuối danh sách</div>';
+            const grid = document.createElement('div');
+            grid.className = 'row g-2';
+            footerFields.forEach(function (f) {
+                const col = document.createElement('div');
+                const label = '<label class="form-label small text-muted mb-1">' + escapeHtml(f.label || f.field_key) + '</label>';
+                if (f.type === 'signature') {
+                    col.className = 'col-md-4';
+                    col.innerHTML = label + '<div>' + signedBadge(f.value === 'signed') + '</div>';
+                } else {
+                    col.className = f.type === 'text_block' ? 'col-12' : 'col-md-4';
+                    col.innerHTML = label + inputHtml(f, f.type === 'money' || f.type === 'number' ? 'mono' : '', '');
+                }
+                grid.appendChild(col);
+            });
+            footerBox.appendChild(grid);
+            card.appendChild(footerBox);
+        }
 
-        const footer = document.createElement('div');
-        footer.className = 'p-3 rounded-3 mt-2 ' + (mismatch ? 'ocr-badge-needs_review' : 'ocr-badge-approved');
-        footer.innerHTML = '<strong>Tổng tự tính:</strong> ' + signedCount + ' người có ký nhận × ' + unitAmount.toLocaleString('vi-VN') + ' đ = <strong>' + totalMoney.toLocaleString('vi-VN') + ' đ</strong>' +
-            (mismatch ? ' · <span class="fw-bold">Lệch với số viết tay (' + handwrittenTotal.toLocaleString('vi-VN') + ' đ)!</span>' : '');
-        card.appendChild(footer);
+        const summary = document.createElement('div');
+        card.appendChild(summary);
+        const titleEl = card.querySelector('[data-roster-title]');
+
+        // Recomputed on every keystroke so the totals follow what the reviewer types.
+        function updateSummary() {
+            const filledCount = rowInfos.filter(isFilled).length;
+            titleEl.textContent = 'Bảng danh sách ký nhận (' + (legacyNoInk ? rows.length + ' dòng' : filledCount + '/' + rows.length + ' dòng có dữ liệu') + ')';
+            // Blank rows are often flagged "signed" by table lines; only rows with handwriting or text count.
+            const signedCount = rowInfos.filter(i => i.signed && (legacyNoInk || isFilled(i))).length;
+            const totalMoney = signedCount * unitAmount;
+            const paperMoney = ['tong_so_tien', 'tong_cong']
+                .map(k => fieldByKey.get(k))
+                .filter(f => f && !f.pii_masked)
+                .map(f => parseHandwrittenNumber(valueOf(f)))
+                .find(n => n !== null && n > 0);
+            const peopleField = fieldByKey.get('tong_so_nguoi');
+            const paperPeople = peopleField && !peopleField.pii_masked ? parseHandwrittenNumber(valueOf(peopleField)) : null;
+            const issues = [];
+            if (paperMoney !== undefined && paperMoney !== totalMoney) {
+                issues.push('tổng tiền viết tay là ' + paperMoney.toLocaleString('vi-VN') + ' đ');
+            }
+            if (!legacyNoInk && paperPeople !== null && paperPeople > 0 && paperPeople !== filledCount) {
+                issues.push('ghi ' + paperPeople + ' người nhưng có ' + filledCount + ' dòng có dữ liệu');
+            }
+            summary.className = 'p-3 rounded-3 mt-3 ' + (issues.length ? 'ocr-badge-needs_review' : 'ocr-badge-approved');
+            summary.innerHTML = '<strong>Tổng tự tính:</strong> ' + signedCount + ' người có ký nhận × ' + unitAmount.toLocaleString('vi-VN') +
+                ' đ = <strong>' + totalMoney.toLocaleString('vi-VN') + ' đ</strong>' +
+                (issues.length ? ' · <span class="fw-bold">Lệch: ' + escapeHtml(issues.join('; ')) + '</span>' : '');
+        }
 
         fieldsContainer.appendChild(card);
 
@@ -1435,22 +1483,21 @@ document.addEventListener('DOMContentLoaded', function () {
             renderRosterTable();
         });
 
-        fieldsContainer.querySelectorAll('.ocr-roster-input').forEach(function (inp) {
+        card.querySelectorAll('.ocr-roster-input').forEach(function (inp) {
             const fId = Number(inp.dataset.fieldId);
-            if (!fId) {
-                inp.disabled = true;
-                return;
-            }
+            if (!fId || inp.disabled) return;
             rosterInputs.set(fId, inp);
             inp.addEventListener('input', function () {
                 dirtyFields.add(fId);
                 updateSavePageButton();
                 setSaveStatus('Có thay đổi chưa lưu…', false);
+                updateSummary();
             });
             inp.addEventListener('change', function () {
                 saveFieldNow(fId, true);
             });
         });
+        updateSummary();
     }
 
     function renderFields() {
