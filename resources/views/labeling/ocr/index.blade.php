@@ -403,13 +403,13 @@
                 </div>
 
                 @if ($enabledModels->isNotEmpty())
-                    <input type="file" id="ocr-file-input" class="d-none" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,image/*,application/pdf">
+                    <input type="file" id="ocr-file-input" class="d-none" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,.md,.markdown,image/*,application/pdf,text/markdown">
                     <input type="file" id="ocr-camera-input" class="d-none" accept="image/*" capture="environment">
 
                     <div class="ocr-dropzone" id="ocr-dropzone" role="button" tabindex="0" aria-label="Kéo thả hoặc bấm để chọn tệp">
                         <i class="bi bi-cloud-arrow-up ocr-dropzone-icon"></i>
-                        <div class="fw-semibold" style="font-size: 15px;">Bấm hoặc kéo thả ảnh / PDF</div>
-                        <div class="text-muted" style="font-size: 13px;">PNG, JPG, WEBP hoặc PDF nhiều trang</div>
+                        <div class="fw-semibold" style="font-size: 15px;">Bấm hoặc kéo thả ảnh / PDF / Markdown</div>
+                        <div class="text-muted" style="font-size: 13px;">PNG, JPG, WEBP, PDF nhiều trang hoặc Markdown (.md)</div>
                         <div class="d-flex flex-wrap justify-content-center gap-2 mt-1">
                             <button type="button" class="btn btn-primary-gradient btn-sm" id="ocr-browse-btn">
                                 <i class="bi bi-folder2-open"></i>

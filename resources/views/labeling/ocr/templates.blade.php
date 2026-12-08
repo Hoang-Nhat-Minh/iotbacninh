@@ -37,7 +37,7 @@
                     Cấu Hình Loại Phiếu &amp; Câu Hỏi OCR
                 </h4>
                 <p class="page-subtitle">
-                    Tự tạo loại phiếu mới (nhập nhanh từ file <code>.docx</code> hoặc thêm câu hỏi thủ công), chỉnh sửa danh sách trường và gán mô hình OCR mặc định cho từng loại phiếu.
+                    Tự tạo loại phiếu mới (nhập nhanh từ file <code>.docx</code>, <code>.md</code> hoặc chạy OCR từ <code>.pdf</code>, hoặc thêm câu hỏi thủ công), chỉnh sửa danh sách trường và gán mô hình OCR mặc định cho từng loại phiếu.
                 </p>
             </div>
 
@@ -49,8 +49,8 @@
 
                 @if ($canSync)
                     <button type="button" class="btn btn-outline-primary" id="ocr-btn-import-docx-tpl">
-                        <i class="bi bi-file-earmark-word"></i>
-                        <span>Nhập từ .docx</span>
+                        <i class="bi bi-file-earmark-arrow-up"></i>
+                        <span>Nhập từ file (.docx / .md / .pdf)</span>
                     </button>
 
                     <button type="button" class="btn btn-primary-gradient px-3" id="ocr-btn-create-tpl">
@@ -210,14 +210,14 @@
                     <div class="modal-body d-flex flex-column gap-3">
                         <div class="p-3 rounded-3 bg-light border d-flex flex-wrap align-items-center justify-content-between gap-2" id="ocr-tpl-docx-box">
                             <div>
-                                <div class="fw-semibold small"><i class="bi bi-file-earmark-word text-primary me-1"></i>Nhập nhanh câu hỏi từ file Word (.docx)</div>
-                                <div class="text-muted" style="font-size: 12px;">Hệ thống đọc trực tiếp câu hỏi, lựa chọn checkbox và bảng từ file <code>.docx</code> (không cần LibreOffice) để điền sẵn vào danh sách bên dưới.</div>
+                                <div class="fw-semibold small"><i class="bi bi-file-earmark-richtext text-primary me-1"></i>Nhập nhanh cấu trúc câu hỏi từ file (.docx, .md, .pdf)</div>
+                                <div class="text-muted" style="font-size: 12px;">Đọc trực tiếp cấu trúc từ <code>.docx</code>, Markdown (<code>.md</code>) hoặc chạy OCR trích xuất câu hỏi, ô tick và bảng từ file <code>.pdf</code> để điền sẵn vào danh sách bên dưới.</div>
                             </div>
                             <div class="d-flex align-items-center gap-2">
-                                <input type="file" id="ocr-tpl-docx-input" accept=".docx" class="form-control form-control-sm" style="max-width: 260px;">
+                                <input type="file" id="ocr-tpl-docx-input" accept=".docx,.md,.markdown,.pdf,application/pdf,text/markdown" class="form-control form-control-sm" style="max-width: 270px;">
                                 <button type="button" class="btn btn-outline-primary btn-sm text-nowrap" id="ocr-tpl-parse-docx-btn">
                                     <i class="bi bi-magic"></i>
-                                    <span>Đọc câu hỏi</span>
+                                    <span>Đọc cấu trúc</span>
                                 </button>
                             </div>
                         </div>
@@ -489,7 +489,7 @@
                         formEl.action = storeUrl;
                         methodEl.value = 'POST';
                         methodEl.disabled = true;
-                        modalTitleEl.textContent = focusDocx ? 'Nhập Loại Phiếu Mới Từ File .docx' : 'Tạo Loại Phiếu Custom Mới';
+                        modalTitleEl.textContent = focusDocx ? 'Nhập Loại Phiếu Mới Từ File (.docx / .md / .pdf)' : 'Tạo Loại Phiếu Custom Mới';
                         tidEl.readOnly = false;
                         tidEl.value = '';
                         titleEl.value = '';
@@ -542,15 +542,26 @@
                     docxBtn?.addEventListener('click', async function () {
                         if (!docxInput || !docxInput.files || docxInput.files.length === 0) {
                             docxStatus.className = 'alert alert-warning py-2 small mb-0';
-                            docxStatus.textContent = 'Vui lòng chọn 1 file .docx trước khi đọc.';
+                            docxStatus.textContent = 'Vui lòng chọn 1 file .docx, .md hoặc .pdf trước khi đọc.';
                             return;
                         }
+                        const pickedFile = docxInput.files[0];
+                        const ext = (pickedFile.name.split('.').pop() || '').toLowerCase();
                         docxBtn.disabled = true;
                         docxStatus.className = 'alert alert-info py-2 small mb-0';
-                        docxStatus.textContent = 'Đang phân tích cấu trúc câu hỏi từ .docx...';
+                        if (ext === 'pdf') {
+                            docxStatus.textContent = 'Đang chạy OCR phân tích cấu trúc câu hỏi, ô tick và bảng từ file PDF (có thể mất vài chục giây)...';
+                        } else if (ext === 'md' || ext === 'markdown') {
+                            docxStatus.textContent = 'Đang đọc cấu trúc câu hỏi từ file Markdown...';
+                        } else {
+                            docxStatus.textContent = 'Đang phân tích cấu trúc câu hỏi từ file Word (.docx)...';
+                        }
                         try {
                             const fd = new FormData();
-                            fd.append('file', docxInput.files[0]);
+                            fd.append('file', pickedFile);
+                            if (defModelEl && defModelEl.value) {
+                                fd.append('model_id', defModelEl.value);
+                            }
                             const res = await fetch(parseDocxUrl, {
                                 method: 'POST',
                                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
@@ -558,7 +569,7 @@
                             });
                             const data = await res.json();
                             if (!res.ok || !data.success || !data.template) {
-                                throw new Error(data.message || 'Không trích xuất được cấu trúc từ file .docx.');
+                                throw new Error(data.message || 'Không trích xuất được cấu trúc từ tệp đã chọn.');
                             }
                             const tpl = data.template;
                             if (!tidEl.readOnly && tpl.template_id) tidEl.value = tpl.template_id;
@@ -566,11 +577,14 @@
                             if (tpl.audience) audienceEl.value = tpl.audience;
                             if (tpl.pages) pagesEl.value = String(tpl.pages);
                             renderFieldRows(tpl.fields || []);
+                            const sourceNote = data.source_type === 'pdf_ocr'
+                                ? (' từ PDF qua OCR' + (data.model_name ? ' (' + data.model_name + ')' : ''))
+                                : (data.source_type === 'markdown' ? ' từ Markdown' : ' từ .docx');
                             docxStatus.className = 'alert alert-success py-2 small mb-0';
-                            docxStatus.textContent = 'Đã trích xuất ' + (tpl.fields || []).length + ' trường/câu hỏi từ .docx. Hãy rà lại rồi bấm Lưu loại phiếu.';
+                            docxStatus.textContent = 'Đã trích xuất ' + (tpl.fields || []).length + ' trường/câu hỏi' + sourceNote + '. Hãy rà lại rồi bấm Lưu loại phiếu.';
                         } catch (err) {
                             docxStatus.className = 'alert alert-danger py-2 small mb-0';
-                            docxStatus.textContent = err.message || 'Lỗi khi đọc file .docx.';
+                            docxStatus.textContent = err.message || 'Lỗi khi đọc cấu trúc tệp.';
                         } finally {
                             docxBtn.disabled = false;
                         }

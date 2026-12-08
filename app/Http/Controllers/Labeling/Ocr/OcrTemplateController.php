@@ -6,10 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Labeling\Ocr\LabelOcrModel;
 use App\Models\Labeling\Ocr\LabelOcrModelDefault;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
-use App\Services\Ocr\OcrDynamicFormParser;
 use App\Services\Ocr\OcrPermissionService;
 use App\Services\Ocr\OcrServiceClient;
 use App\Services\Ocr\OcrServiceException;
+use App\Services\Ocr\OcrStructuredFormService;
 use App\Services\Ocr\OcrTemplateSyncService;
 use App\Support\UnicodeNormalizer;
 use Illuminate\Http\JsonResponse;
@@ -24,7 +24,7 @@ class OcrTemplateController extends Controller
         private readonly OcrPermissionService $permissions,
         private readonly OcrServiceClient $client,
         private readonly OcrTemplateSyncService $syncService,
-        private readonly OcrDynamicFormParser $dynamicParser
+        private readonly OcrStructuredFormService $structuredForms
     ) {}
 
     public function index()
@@ -72,105 +72,31 @@ class OcrTemplateController extends Controller
     {
         $request->validate([
             'file' => ['required', 'file', 'max:20480'],
+            'model_id' => ['nullable', 'integer', 'exists:label_ocr_models,id'],
         ], [
-            'file.required' => 'Vui lòng chọn tệp Word (.docx).',
+            'file.required' => 'Vui lòng chọn tệp Word (.docx), Markdown (.md) hoặc PDF (.pdf).',
             'file.file' => 'Tệp tải lên không hợp lệ.',
-            'file.max' => 'Tệp .docx vượt quá giới hạn tối đa 20 MB.',
+            'file.max' => 'Tệp tải lên vượt quá giới hạn tối đa 20 MB.',
         ]);
 
-        $uploaded = $request->file('file');
-        $clientExt = strtolower((string) $uploaded->getClientOriginalExtension());
-        $realPath = (string) $uploaded->getRealPath();
-        $isValidZipDocx = $realPath !== '' && $this->dynamicParser->isValidDocxArchive($realPath);
-        $isFakeEmptyTestStub = $uploaded instanceof \Illuminate\Http\Testing\File
-            && $uploaded->getMimeType() === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-            && $realPath !== ''
-            && is_file($realPath)
-            && trim((string) file_get_contents($realPath, false, null, 0, 512), "\0") === '';
-
-        if ($clientExt !== 'docx' || (! $isValidZipDocx && ! $isFakeEmptyTestStub)) {
-            $msg = 'Tệp tải lên phải là file Word (.docx) hợp lệ.';
-
-            return response()->json([
-                'success' => false,
-                'message' => $msg,
-                'errors' => ['file' => [$msg]],
-            ], 422);
-        }
-
-        $localTemplate = null;
-        if ($isValidZipDocx) {
-            try {
-                $localTemplate = $this->dynamicParser->parseDocxFile(
-                    $realPath,
-                    $uploaded->getClientOriginalName()
-                );
-            } catch (OcrServiceException $e) {
-                return response()->json([
-                    'success' => false,
-                    'message' => $e->getMessage(),
-                ], 422);
-            }
-        }
-
         try {
-            $res = $this->client->parseTemplateDocx(
-                $realPath,
-                $uploaded->getClientOriginalName()
+            $requestedModelId = $request->filled('model_id') ? (int) $request->input('model_id') : null;
+            $result = $this->structuredForms->parseUploadedTemplateFile(
+                $request->file('file'),
+                $requestedModelId,
+                Auth::id()
             );
-            $remoteTemplate = $res['template'] ?? $res;
 
-            if ($localTemplate !== null && $this->shouldPreferLocalDocxParse($localTemplate, is_array($remoteTemplate) ? $remoteTemplate : [])) {
-                return response()->json([
-                    'success' => true,
-                    'template' => $localTemplate,
-                ]);
-            }
-
-            return response()->json([
-                'success' => true,
-                'template' => $remoteTemplate,
-            ]);
+            return response()->json(['success' => true] + $result);
         } catch (OcrServiceException $e) {
-            if ($localTemplate !== null) {
-                return response()->json([
-                    'success' => true,
-                    'template' => $localTemplate,
-                ]);
+            $status = in_array($e->statusCode, [422, 429], true) ? $e->statusCode : 502;
+            $payload = ['success' => false, 'message' => $e->getMessage()];
+            if ($status === 422) {
+                $payload['errors'] = ['file' => [$e->getMessage()]];
             }
 
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], $e->getCode() === 422 ? 422 : 502);
+            return response()->json($payload, $status);
         }
-    }
-
-    /**
-     * Ưu tiên kết quả phân tích nội bộ nếu dịch vụ OCR chỉ trả về 1 trường fallback `noi_dung`
-     * (ví dụ với file .docx đã điền sẵn dạng "Nhãn: Giá trị" như file xuất từ hệ thống).
-     *
-     * @param  array<string, mixed>  $local
-     * @param  array<string, mixed>  $remote
-     */
-    private function shouldPreferLocalDocxParse(array $local, array $remote): bool
-    {
-        $remoteFields = is_array($remote['fields'] ?? null) ? $remote['fields'] : [];
-        $localFields = is_array($local['fields'] ?? null) ? $local['fields'] : [];
-
-        if (empty($localFields)) {
-            return false;
-        }
-        if (empty($remoteFields)) {
-            return true;
-        }
-
-        $remoteIsGenericFallback = count($remoteFields) === 1
-            && (($remoteFields[0]['id'] ?? '') === 'noi_dung');
-        $localIsGenericFallback = count($localFields) === 1
-            && (($localFields[0]['id'] ?? '') === 'noi_dung');
-
-        return $remoteIsGenericFallback && ! $localIsGenericFallback;
     }
 
     public function store(Request $request)
