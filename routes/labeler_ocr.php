@@ -39,6 +39,7 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
     Route::post('/forms/{form}/pages/{pageNo}/assign', [OcrWorkspaceController::class, 'assignPage'])->name('forms.pages.assign');
     Route::post('/forms/{form}/reorder-pages', [OcrWorkspaceController::class, 'reorderPages'])->name('forms.reorder_pages');
     Route::post('/forms/{form}/reocr', [OcrWorkspaceController::class, 'reocr'])->name('forms.reocr');
+    Route::post('/forms/{form}/extract-fields', [OcrWorkspaceController::class, 'extractFields'])->name('forms.extract_fields');
     Route::post('/forms/{form}/fields/{field}/apply-result/{result}', [OcrWorkspaceController::class, 'applyResult'])->name('forms.fields.apply_result');
 
     Route::post('/marks', [OcrMarkController::class, 'store'])->name('marks.store');
@@ -54,6 +55,7 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
     Route::get('/export', [OcrExportController::class, 'index'])->name('export.index');
 
     Route::middleware('role:admin')->group(function () {
+        Route::post('/forms/{form}/save-template', [OcrWorkspaceController::class, 'saveAsTemplate'])->name('forms.save_template');
         Route::post('/templates/{template}/pages/{page}/reference', [OcrTemplateLayoutController::class, 'reference'])->name('templates.reference');
         Route::put('/templates/{template}/pages/{page}/boxes', [OcrTemplateLayoutController::class, 'save'])->name('templates.boxes');
         Route::post('/templates/sync', [OcrTemplateController::class, 'sync'])->name('templates.sync');

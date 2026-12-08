@@ -22,11 +22,14 @@
         data-mark-resolve-template="{{ route('labeler.ocr.marks.resolve', ['mark' => '__MARK__']) }}"
         data-mark-delete-template="{{ route('labeler.ocr.marks.destroy', ['mark' => '__MARK__']) }}"
         data-reocr-url="{{ route('labeler.ocr.forms.reocr', $form) }}"
+        data-extract-fields-url="{{ route('labeler.ocr.forms.extract_fields', $form) }}"
+        data-save-template-url="{{ $canSync ? route('labeler.ocr.forms.save_template', $form) : '' }}"
         data-apply-result-template="{{ route('labeler.ocr.forms.fields.apply_result', ['form' => $form->id, 'field' => '__FIELD__', 'result' => '__RESULT__']) }}"
         data-csrf="{{ csrf_token() }}"
         data-low-conf-threshold="{{ $lowConfThreshold }}"
         data-can-view-pii="{{ $canViewPii ? '1' : '0' }}"
-        data-can-approve="{{ $canApprove ? '1' : '0' }}">
+        data-can-approve="{{ $canApprove ? '1' : '0' }}"
+        data-can-sync="{{ $canSync ? '1' : '0' }}">
 
         <div class="page-header d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
             <div>
@@ -84,6 +87,13 @@
                     </span>
                 @endif
 
+                @if ($canSync)
+                    <button type="button" class="btn btn-outline-primary d-none" id="ocr-btn-save-template" data-bs-toggle="modal" data-bs-target="#ocrSaveTemplateModal" title="Lưu cấu trúc biểu mẫu tự động tạo thành mẫu phiếu tái sử dụng">
+                        <i class="bi bi-bookmark-plus"></i>
+                        <span>Lưu thành mẫu</span>
+                    </button>
+                @endif
+
                 <button type="button" class="btn btn-outline-secondary" id="ocr-btn-open-assign" data-bs-toggle="modal" data-bs-target="#ocrAssignPageModal" title="Gán lại mẫu phiếu hoặc số trang">
                     <i class="bi bi-file-earmark-check"></i>
                     <span>Gán trang</span>
@@ -110,6 +120,16 @@
                     </button>
                 </form>
             </div>
+        </div>
+
+        <div id="ocr-freeform-extract-banner" class="alert alert-info d-none align-items-center justify-content-between gap-2 mb-3">
+            <div>
+                <i class="bi bi-magic me-1"></i>
+                Phiếu OCR tự do này đang hiển thị dưới dạng văn bản thô. Bạn có thể tự động tách các câu hỏi, trường thông tin, ô tick và bảng thành biểu mẫu cấu trúc ngay mà không cần chạy lại OCR.
+            </div>
+            <button type="button" class="btn btn-primary btn-sm fw-semibold text-nowrap" id="ocr-btn-extract-fields">
+                <i class="bi bi-layout-text-window-reverse me-1"></i>Tách thành biểu mẫu
+            </button>
         </div>
 
         <div id="ocr-assign-banner" class="alert alert-warning d-none align-items-center justify-content-between gap-2 mb-3">
@@ -238,6 +258,42 @@
                 </button>
             </div>
         </div>
+
+        @if ($canSync)
+            <!-- Modal lưu biểu mẫu tự sinh thành Mẫu phiếu tái sử dụng -->
+            <div class="modal fade" id="ocrSaveTemplateModal" tabindex="-1" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h5 class="modal-title fw-bold">Lưu Cấu Trúc Thành Mẫu Phiếu</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Đóng"></button>
+                        </div>
+                        <div class="modal-body d-flex flex-column gap-3">
+                            <div id="ocr-save-tpl-error" class="alert alert-danger py-2 small mb-0 d-none"></div>
+                            <div>
+                                <label class="form-label" for="ocr-save-tpl-id">Mã loại phiếu <span class="text-danger">*</span></label>
+                                <input type="text" id="ocr-save-tpl-id" class="form-control mono" maxlength="64" placeholder="vd: phieu_21">
+                                <div class="form-text">Chữ thường, số, gạch dưới <code>_</code> hoặc gạch ngang <code>-</code>.</div>
+                            </div>
+                            <div>
+                                <label class="form-label" for="ocr-save-tpl-title">Tên loại phiếu <span class="text-danger">*</span></label>
+                                <input type="text" id="ocr-save-tpl-title" class="form-control" maxlength="255" placeholder="Ví dụ: Phiếu khảo sát...">
+                            </div>
+                            <div>
+                                <label class="form-label" for="ocr-save-tpl-audience">Đối tượng khảo sát (tuỳ chọn)</label>
+                                <input type="text" id="ocr-save-tpl-audience" class="form-control" maxlength="255" placeholder="Ví dụ: Hộ nông dân">
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Hủy</button>
+                            <button type="button" class="btn btn-primary-gradient" id="ocr-save-tpl-confirm-btn">
+                                <i class="bi bi-check-lg"></i> Lưu mẫu phiếu
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        @endif
 
         <!-- Modal gán mẫu / số trang (Phase 1) -->
         <div class="modal fade" id="ocrAssignPageModal" tabindex="-1" aria-hidden="true">

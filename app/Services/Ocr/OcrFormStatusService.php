@@ -61,7 +61,34 @@ class OcrFormStatusService
             ?? LabelOcrTemplate::query()
                 ->where('template_id', $form->template_id)
                 ->orderByDesc('id')
-                ->first();
+                ->first()
+            ?? $this->hydrateDynamicTemplate($form);
+    }
+
+    /**
+     * Dựng đối tượng LabelOcrTemplate tạm trong bộ nhớ từ schema tự sinh (`meta.auto_schema`) của phiếu OCR tự do.
+     */
+    public function hydrateDynamicTemplate(LabelOcrForm $form): ?LabelOcrTemplate
+    {
+        $meta = is_array($form->meta) ? $form->meta : [];
+        $autoSchema = is_array($meta['auto_schema'] ?? null) ? $meta['auto_schema'] : null;
+        if ($autoSchema === null || empty($autoSchema['fields']) || ! is_array($autoSchema['fields'])) {
+            return null;
+        }
+
+        $tpl = new LabelOcrTemplate();
+        $tpl->exists = false;
+        $tpl->setRawAttributes([
+            'template_id' => (string) ($autoSchema['template_id'] ?? $form->template_id ?: 'freeform'),
+            'version' => (string) ($autoSchema['version'] ?? $form->template_version ?: '1.0'),
+            'kind' => (string) ($autoSchema['kind'] ?? 'questionnaire'),
+            'title' => (string) ($autoSchema['title'] ?? 'Phiếu OCR tự do'),
+            'audience' => $autoSchema['audience'] ?? null,
+            'pages' => max(1, (int) ($autoSchema['pages'] ?? 1)),
+        ], true);
+        $tpl->schema = $autoSchema;
+
+        return $tpl;
     }
 
     public function findFieldDefinition(?LabelOcrTemplate $template, string $fieldKey): ?array

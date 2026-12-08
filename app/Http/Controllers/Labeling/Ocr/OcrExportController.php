@@ -37,8 +37,9 @@ class OcrExportController extends Controller
         $latestTemplates = $allTemplates
             ->unique('template_id')
             ->keyBy('template_id');
-        $resolveTemplate = static fn (LabelOcrForm $form): ?LabelOcrTemplate => $templatesByVersion->get($form->template_id . ':' . $form->template_version)
-            ?? $latestTemplates->get($form->template_id);
+        $resolveTemplate = fn (LabelOcrForm $form): ?LabelOcrTemplate => $templatesByVersion->get($form->template_id . ':' . $form->template_version)
+            ?? $latestTemplates->get($form->template_id)
+            ?? $this->statusService->hydrateDynamicTemplate($form);
 
         $templates = $latestTemplates->values();
 

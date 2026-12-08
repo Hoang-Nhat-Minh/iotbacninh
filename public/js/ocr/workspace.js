@@ -12,9 +12,12 @@ document.addEventListener('DOMContentLoaded', function () {
     const markResolveTemplate = root.dataset.markResolveTemplate;
     const markDeleteTemplate = root.dataset.markDeleteTemplate;
     const reocrUrl = root.dataset.reocrUrl;
+    const extractFieldsUrl = root.dataset.extractFieldsUrl || '';
+    const saveTemplateUrl = root.dataset.saveTemplateUrl || '';
     const applyResultTemplate = root.dataset.applyResultTemplate;
     const lowConfThreshold = parseFloat(root.dataset.lowConfThreshold || '0.8');
     let canApprove = root.dataset.canApprove === '1';
+    const canSync = root.dataset.canSync === '1';
 
     const titleEl = document.getElementById('ocr-ws-form-title');
     const metaEl = document.getElementById('ocr-ws-form-meta');
@@ -24,6 +27,14 @@ document.addEventListener('DOMContentLoaded', function () {
     const reocrModelSelect = document.getElementById('ocr-reocr-model');
     const reocrPageBtn = document.getElementById('ocr-btn-reocr-page');
     const assignBannerEl = document.getElementById('ocr-assign-banner');
+    const freeformExtractBannerEl = document.getElementById('ocr-freeform-extract-banner');
+    const extractFieldsBtn = document.getElementById('ocr-btn-extract-fields');
+    const saveTemplateBtn = document.getElementById('ocr-btn-save-template');
+    const saveTemplateConfirmBtn = document.getElementById('ocr-save-tpl-confirm-btn');
+    const saveTemplateErrorEl = document.getElementById('ocr-save-tpl-error');
+    const saveTplIdInput = document.getElementById('ocr-save-tpl-id');
+    const saveTplTitleInput = document.getElementById('ocr-save-tpl-title');
+    const saveTplAudienceInput = document.getElementById('ocr-save-tpl-audience');
     const fieldsContainer = document.getElementById('ocr-fields-container');
     const pageIndicatorEl = document.getElementById('ocr-page-indicator');
     const pageSelectEl = document.getElementById('ocr-page-select');
@@ -1003,6 +1014,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (data.form_status && state.form) {
                 state.form.status = data.form_status;
                 updateFormStatusBadge();
+        updateFreeformActionControls();
             }
             collab?.notify();
             updateCardVisualState(fieldId);
@@ -1655,6 +1667,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             if (d.form_status && state.form) {
                                 state.form.status = d.form_status;
                                 updateFormStatusBadge();
+        updateFreeformActionControls();
                             }
                             renderFields();
                             renderKonvaOverlays();
@@ -1682,6 +1695,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             if (d.form_status && state.form) {
                                 state.form.status = d.form_status;
                                 updateFormStatusBadge();
+        updateFreeformActionControls();
                             }
                             renderFields();
                             renderKonvaOverlays();
@@ -1916,6 +1930,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (d.form_status && state.form) {
                         state.form.status = d.form_status;
                         updateFormStatusBadge();
+        updateFreeformActionControls();
                     }
                     setSaveStatus('Đã gắn dấu đỏ chờ Quản trị viên kiểm tra.', false);
                     renderFields();
@@ -2151,6 +2166,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (d.form_status && state.form) {
                     state.form.status = d.form_status;
                     updateFormStatusBadge();
+        updateFreeformActionControls();
                 }
                 hideMarkToolbar();
                 renderFields();
@@ -2329,6 +2345,113 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    function updateFreeformActionControls() {
+        const isFreeform = Boolean(state.form && state.form.template_id === 'freeform');
+        const isLegacyBlob = isFreeform
+            && state.fields.length > 0
+            && state.fields.every(f => /^p\d+\.noi_dung$/.test(String(f.field_key || '')));
+        const isAutoStructured = isFreeform && Boolean(state.template && state.template.is_auto_generated);
+
+        if (freeformExtractBannerEl) {
+            freeformExtractBannerEl.classList.toggle('d-none', !isLegacyBlob);
+            freeformExtractBannerEl.classList.toggle('d-flex', isLegacyBlob);
+        }
+        if (saveTemplateBtn) {
+            saveTemplateBtn.classList.toggle('d-none', !(canSync && saveTemplateUrl && isAutoStructured));
+        }
+    }
+
+    extractFieldsBtn?.addEventListener('click', async function () {
+        if (!extractFieldsUrl) return;
+        await flushPendingSaves();
+        const origHtml = extractFieldsBtn.innerHTML;
+        extractFieldsBtn.disabled = true;
+        extractFieldsBtn.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Đang tách biểu mẫu…';
+        setSaveStatus('Đang tự động phân tích cấu trúc biểu mẫu...', false);
+        try {
+            const res = await fetch(extractFieldsUrl, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken }
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new Error(data.message || 'Không tách được biểu mẫu từ nội dung hiện tại.');
+            }
+            state.activeFieldId = null;
+            await loadWorkspaceData();
+            collab?.notify();
+            setSaveStatus(data.message || 'Đã tách thành biểu mẫu có cấu trúc.', false);
+        } catch (err) {
+            setSaveStatus(err.message || 'Lỗi khi tách biểu mẫu.', true);
+        } finally {
+            extractFieldsBtn.disabled = false;
+            extractFieldsBtn.innerHTML = origHtml;
+        }
+    });
+
+    saveTemplateBtn?.addEventListener('click', function () {
+        if (saveTemplateErrorEl) {
+            saveTemplateErrorEl.classList.add('d-none');
+            saveTemplateErrorEl.textContent = '';
+        }
+        const suggestedTitle = (state.template && state.template.title)
+            ? String(state.template.title)
+            : (state.form?.code || ('Mẫu phiếu #' + (state.form?.id || '')));
+        if (saveTplTitleInput && !saveTplTitleInput.value.trim()) {
+            saveTplTitleInput.value = suggestedTitle;
+        }
+        if (saveTplIdInput && !saveTplIdInput.value.trim()) {
+            const slug = suggestedTitle
+                .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+            saveTplIdInput.value = slug && slug !== 'freeform' && slug !== 'auto'
+                ? slug
+                : ('mau_ocr_' + (state.form?.id || '1'));
+        }
+    });
+
+    saveTemplateConfirmBtn?.addEventListener('click', async function () {
+        if (!saveTemplateUrl) return;
+        const tplId = (saveTplIdInput?.value || '').trim();
+        const title = (saveTplTitleInput?.value || '').trim();
+        const audience = (saveTplAudienceInput?.value || '').trim();
+
+        if (!tplId || !title) {
+            if (saveTemplateErrorEl) {
+                saveTemplateErrorEl.textContent = 'Vui lòng nhập đầy đủ mã loại phiếu và tên loại phiếu.';
+                saveTemplateErrorEl.classList.remove('d-none');
+            }
+            return;
+        }
+
+        saveTemplateConfirmBtn.disabled = true;
+        if (saveTemplateErrorEl) saveTemplateErrorEl.classList.add('d-none');
+        try {
+            const res = await fetch(saveTemplateUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ template_id: tplId, title: title, audience: audience || null })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new Error(data.message || 'Không lưu được mẫu phiếu mới.');
+            }
+            const modalEl = document.getElementById('ocrSaveTemplateModal');
+            if (modalEl && typeof bootstrap !== 'undefined') {
+                bootstrap.Modal.getInstance(modalEl)?.hide();
+            }
+            await loadWorkspaceData();
+            setSaveStatus(data.message || 'Đã lưu cấu trúc thành mẫu phiếu mới.', false);
+        } catch (err) {
+            if (saveTemplateErrorEl) {
+                saveTemplateErrorEl.textContent = err.message || 'Lỗi khi lưu mẫu phiếu.';
+                saveTemplateErrorEl.classList.remove('d-none');
+            }
+        } finally {
+            saveTemplateConfirmBtn.disabled = false;
+        }
+    });
+
     // Gán lại trang
     document.getElementById('ocr-assign-save-btn')?.addEventListener('click', async function () {
         const tplId = document.getElementById('ocr-assign-template')?.value || '';
@@ -2437,6 +2560,7 @@ document.addEventListener('DOMContentLoaded', function () {
             metaEl.textContent = (state.form.location ? ' · ' + state.form.location : '') + (state.template ? ' · ' + state.template.title : '');
         }
         updateFormStatusBadge();
+        updateFreeformActionControls();
 
         if (pageSelectEl) {
             const totalP = Math.max(1, state.pages.length);
