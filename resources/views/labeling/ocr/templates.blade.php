@@ -76,8 +76,8 @@
                 <div class="d-flex align-items-center gap-2">
                     <span class="ocr-badge ocr-badge-pending mono">FREEFORM</span>
                     <div>
-                        <div class="fw-semibold">OCR Tự Do (không theo mẫu câu hỏi cố định)</div>
-                        <div class="small text-muted">Dùng khi cần trích xuất toàn bộ văn bản / bảng biểu trên tài liệu bất kỳ không cần khai báo câu hỏi trước.</div>
+                        <div class="fw-semibold">OCR Tự Do (tự tạo biểu mẫu khi OCR)</div>
+                        <div class="small text-muted">Tự động nhận diện tiêu đề, câu hỏi, trường thông tin, ô tick và bảng biểu để dựng biểu mẫu đối soát ngay khi OCR (không cần khai báo mẫu trước).</div>
                     </div>
                 </div>
                 <form action="{{ route('labeler.ocr.templates.freeform_default') }}" method="POST" class="d-flex align-items-center gap-2 m-0">
@@ -357,6 +357,8 @@
                         const tr = document.createElement('tr');
                         const ftype = f.type || 'text_line';
                         const isCb = ftype === 'checkbox_group' || ftype === 'checkbox_other';
+                        if (Array.isArray(f.columns)) tr._tableColumns = f.columns;
+                        if (Array.isArray(f.rows)) tr._tableRows = f.rows;
 
                         const tdId = document.createElement('td');
                         const inId = document.createElement('input');
@@ -575,16 +577,24 @@
                     });
 
                     formEl.addEventListener('submit', function () {
-                        const rows = Array.from(tbodyEl.querySelectorAll('tr')).map(tr => ({
-                            id: tr.querySelector('.tpl-f-id')?.value.trim() || '',
-                            page: Number(tr.querySelector('.tpl-f-page')?.value || 1),
-                            question: tr.querySelector('.tpl-f-q')?.value.trim() || '',
-                            label: tr.querySelector('.tpl-f-label')?.value.trim() || '',
-                            type: tr.querySelector('.tpl-f-type')?.value || 'text_line',
-                            options_text: tr.querySelector('.tpl-f-opts')?.value || '',
-                            verbatim: Boolean(tr.querySelector('.tpl-f-verbatim')?.checked),
-                            pii: Boolean(tr.querySelector('.tpl-f-pii')?.checked)
-                        })).filter(r => r.label !== '' || r.id !== '');
+                        const rows = Array.from(tbodyEl.querySelectorAll('tr')).map(tr => {
+                            const ftype = tr.querySelector('.tpl-f-type')?.value || 'text_line';
+                            const item = {
+                                id: tr.querySelector('.tpl-f-id')?.value.trim() || '',
+                                page: Number(tr.querySelector('.tpl-f-page')?.value || 1),
+                                question: tr.querySelector('.tpl-f-q')?.value.trim() || '',
+                                label: tr.querySelector('.tpl-f-label')?.value.trim() || '',
+                                type: ftype,
+                                options_text: tr.querySelector('.tpl-f-opts')?.value || '',
+                                verbatim: Boolean(tr.querySelector('.tpl-f-verbatim')?.checked),
+                                pii: Boolean(tr.querySelector('.tpl-f-pii')?.checked)
+                            };
+                            if (ftype === 'table') {
+                                if (Array.isArray(tr._tableColumns)) item.columns = tr._tableColumns;
+                                if (Array.isArray(tr._tableRows)) item.rows = tr._tableRows;
+                            }
+                            return item;
+                        }).filter(r => r.label !== '' || r.id !== '');
                         fieldsJsonEl.value = JSON.stringify(rows);
                     });
 

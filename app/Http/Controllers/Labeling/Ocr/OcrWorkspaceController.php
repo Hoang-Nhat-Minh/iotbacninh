@@ -11,6 +11,7 @@ use App\Models\Labeling\Ocr\LabelOcrModel;
 use App\Models\Labeling\Ocr\LabelOcrPage;
 use App\Models\Labeling\Ocr\LabelOcrResult;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
+use App\Services\Ocr\OcrDynamicFormParser;
 use App\Services\Ocr\OcrFormStatusService;
 use App\Services\Ocr\OcrModelService;
 use App\Services\Ocr\OcrPermissionService;
@@ -31,7 +32,8 @@ class OcrWorkspaceController extends Controller
         private readonly OcrPermissionService $permissions,
         private readonly OcrFormStatusService $statusService,
         private readonly OcrModelService $modelService,
-        private readonly OcrServiceClient $client
+        private readonly OcrServiceClient $client,
+        private readonly OcrDynamicFormParser $dynamicParser
     ) {}
 
     public function show(LabelOcrForm $form)
@@ -39,6 +41,7 @@ class OcrWorkspaceController extends Controller
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
         $canApprove = $this->permissions->canApprove($user);
+        $canSync = $this->permissions->canSyncTemplates($user);
 
         if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
             abort(403, 'Bạn không có quyền xem danh sách chứa thông tin cá nhân.');
@@ -73,6 +76,7 @@ class OcrWorkspaceController extends Controller
             'form',
             'canViewPii',
             'canApprove',
+            'canSync',
             'models',
             'defaultModelId',
             'templates',
@@ -85,6 +89,7 @@ class OcrWorkspaceController extends Controller
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
         $canApprove = $this->permissions->canApprove($user);
+        $canSync = $this->permissions->canSyncTemplates($user);
 
         if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
             abort(403, 'Bạn không có quyền truy cập dữ liệu danh sách chứa thông tin cá nhân.');
@@ -101,8 +106,8 @@ class OcrWorkspaceController extends Controller
             'needs_assignment' => $p->needs_assignment,
             // Markdown toàn trang chứa cả chữ của trường PII → chỉ trả cho người có quyền xem PII
             'meta' => $canViewPii ? $p->meta : collect(is_array($p->meta) ? $p->meta : [])->except(['markdown'])->all(),
-            'aligned_url' => ($form->meta['source'] ?? '') === 'markdown' && $template ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'aligned']),
-            'original_url' => ($form->meta['source'] ?? '') === 'markdown' && $template ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'original']),
+            'aligned_url' => ($form->meta['source'] ?? '') === 'markdown' && $template?->exists ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'aligned']),
+            'original_url' => ($form->meta['source'] ?? '') === 'markdown' && $template?->exists ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'original']),
         ])->values();
 
         $resultsByField = LabelOcrResult::query()
@@ -281,12 +286,13 @@ class OcrWorkspaceController extends Controller
                 'meta' => $form->meta,
             ],
             'template' => $template ? [
-                'id' => $template->id,
+                'id' => $template->exists ? $template->id : null,
                 'template_id' => $template->template_id,
                 'version' => $template->version,
                 'kind' => $template->kind,
                 'title' => $template->title,
                 'pages' => $template->pages,
+                'is_auto_generated' => ! $template->exists && ! empty($template->schema['auto_generated']),
                 'schema' => $template->schema,
             ] : null,
             'pages' => $pages,
@@ -316,6 +322,7 @@ class OcrWorkspaceController extends Controller
         $user = Auth::user();
         $canViewPii = $this->permissions->canViewPii($user);
         $canApprove = $this->permissions->canApprove($user);
+        $canSync = $this->permissions->canSyncTemplates($user);
         $template = $this->statusService->getTemplateForForm($form);
 
         if (! $canViewPii && ($this->permissions->isRosterTemplate($form->template_id) || $this->statusService->isFieldPii($template, $field->field_key, $form->template_id))) {
@@ -805,6 +812,284 @@ class OcrWorkspaceController extends Controller
     }
 
     /**
+     * Tách nhanh phiếu OCR tự do dạng markdown cũ (`pXX.noi_dung`) thành biểu mẫu có cấu trúc
+     * ngay trên dữ liệu OCR đã lưu mà không cần gọi lại API OCR.
+     */
+    public function extractFields(Request $request, LabelOcrForm $form): JsonResponse
+    {
+        $user = Auth::user();
+        if (! $this->permissions->canAccessForm($user, $form)) {
+            abort(403, 'Bạn không có quyền thao tác trên phiếu này.');
+        }
+
+        if ($form->template_id !== 'freeform') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Tính năng tách trường tự động chỉ áp dụng cho phiếu OCR tự do.',
+            ], 422);
+        }
+
+        $pages = $form->pages()->orderBy('page_no')->get();
+        if ($pages->isEmpty()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Phiếu chưa có trang dữ liệu OCR để tách biểu mẫu.',
+            ], 422);
+        }
+
+        $result = DB::transaction(function () use ($form, $pages, $user): array {
+            $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
+            $formMeta = is_array($form->meta) ? $form->meta : [];
+            $existingAuto = is_array($formMeta['auto_schema'] ?? null) ? $formMeta['auto_schema'] : [];
+            $schemaFields = [];
+            $totalExtracted = 0;
+            $detectedTitle = is_string($existingAuto['title'] ?? null) && trim($existingAuto['title']) !== ''
+                ? trim($existingAuto['title'])
+                : null;
+
+            foreach ($pages as $page) {
+                $pno = max(1, (int) $page->page_no);
+                $pgMeta = is_array($page->meta) ? $page->meta : [];
+                $legacyKey = sprintf('p%02d.noi_dung', $pno);
+                $legacyField = $form->fields()->where('field_key', $legacyKey)->first();
+
+                $rawText = is_string($pgMeta['markdown'] ?? null) && trim($pgMeta['markdown']) !== ''
+                    ? (string) $pgMeta['markdown']
+                    : (string) ($legacyField?->ocr_text ?? $legacyField?->value ?? '');
+                if (trim($rawText) === '') {
+                    continue;
+                }
+
+                $rawWords = is_array($legacyField?->words) ? $legacyField->words : [];
+                $fallbackBox = is_array($pgMeta['field_bboxes'][$legacyKey] ?? null)
+                    ? $pgMeta['field_bboxes'][$legacyKey]
+                    : null;
+
+                $parsed = $this->dynamicParser->extractStructuredPage($rawText, $pno, $rawWords, $fallbackBox);
+                if (! $parsed['is_structured'] || empty($parsed['field_values'])) {
+                    continue;
+                }
+
+                if ($detectedTitle === null && ! empty($parsed['title'])) {
+                    $detectedTitle = (string) $parsed['title'];
+                }
+
+                if (empty($form->code) && ! empty($parsed['metadata']['code'])) {
+                    $form->code = UnicodeNormalizer::nfc((string) $parsed['metadata']['code']);
+                }
+                if (empty($form->location) && ! empty($parsed['metadata']['location'])) {
+                    $form->location = UnicodeNormalizer::nfc((string) $parsed['metadata']['location']);
+                }
+                if (empty($form->surveyor) && ! empty($parsed['metadata']['surveyor'])) {
+                    $form->surveyor = UnicodeNormalizer::nfc((string) $parsed['metadata']['surveyor']);
+                }
+
+                $schemaFields = array_merge($schemaFields, $parsed['schema_fields']);
+                $newKeys = [];
+
+                foreach ($parsed['field_values'] as $fd) {
+                    $fk = (string) $fd['field_key'];
+                    $newKeys[] = $fk;
+                    $ocrText = UnicodeNormalizer::nfc((string) ($fd['ocr_text'] ?? ''));
+
+                    $existing = $form->fields()->where('field_key', $fk)->first();
+                    if ($existing !== null) {
+                        $hasEdit = $existing->status === 'approved'
+                            || $existing->events()->whereIn('action', ['edit', 'review', 'restore'])->exists();
+                        if (! $hasEdit) {
+                            $existing->update([
+                                'page_no' => $pno,
+                                'value' => $ocrText,
+                                'value_delta' => null,
+                                'ocr_text' => $ocrText,
+                                'words' => is_array($fd['words'] ?? null) ? $fd['words'] : null,
+                                'ink_ratios' => is_array($fd['ink_ratios'] ?? null) ? $fd['ink_ratios'] : null,
+                                'ocr_model_id' => $legacyField?->ocr_model_id ?? $existing->ocr_model_id,
+                                'status' => 'pending',
+                            ]);
+                        }
+                    } else {
+                        $created = LabelOcrField::create([
+                            'form_id' => $form->id,
+                            'field_key' => $fk,
+                            'page_no' => $pno,
+                            'value' => $ocrText,
+                            'ocr_text' => $ocrText,
+                            'ocr_conf' => null,
+                            'words' => is_array($fd['words'] ?? null) ? $fd['words'] : null,
+                            'ink_ratios' => is_array($fd['ink_ratios'] ?? null) ? $fd['ink_ratios'] : null,
+                            'ocr_model_id' => $legacyField?->ocr_model_id,
+                            'status' => 'pending',
+                        ]);
+                        LabelOcrFieldEvent::create([
+                            'field_id' => $created->id,
+                            'user_id' => $user?->id,
+                            'action' => 'ocr',
+                            'old_value' => null,
+                            'new_value' => $ocrText,
+                            'meta' => ['extracted_from_freeform' => true],
+                        ]);
+                    }
+                    $totalExtracted++;
+                }
+
+                // Cập nhật bbox chuẩn hóa cho các trường mới trên trang
+                $existingBoxes = is_array($pgMeta['field_bboxes'] ?? null) ? $pgMeta['field_bboxes'] : [];
+                unset($existingBoxes[$legacyKey]);
+                $pgMeta['field_bboxes'] = array_merge($existingBoxes, $parsed['field_bboxes']);
+                $pgMeta['bbox_source'] = 'scan';
+                $page->meta = $pgMeta;
+                $page->save();
+
+                // Xóa trường legacy `pXX.noi_dung` nếu chưa được duyệt và không còn nằm trong danh sách trường mới
+                if ($legacyField !== null && ! in_array($legacyKey, $newKeys, true) && $legacyField->status !== 'approved') {
+                    $hasMarks = $form->marks()->where('field_id', $legacyField->id)->exists();
+                    if (! $hasMarks) {
+                        $legacyField->delete();
+                    }
+                }
+            }
+
+            if ($totalExtracted === 0 || empty($schemaFields)) {
+                return ['extracted' => 0, 'form_status' => $form->status];
+            }
+
+            $fallbackTitle = is_string($formMeta['source_filename'] ?? null) && trim($formMeta['source_filename']) !== ''
+                ? pathinfo($formMeta['source_filename'], PATHINFO_FILENAME)
+                : 'Phiếu OCR tự do';
+
+            $formMeta['auto_schema'] = [
+                'template_id' => 'freeform',
+                'version' => '1.0',
+                'kind' => 'questionnaire',
+                'title' => $detectedTitle ?: $fallbackTitle,
+                'pages' => max(1, (int) $pages->max('page_no')),
+                'auto_generated' => true,
+                'fields' => $schemaFields,
+            ];
+            $form->meta = $formMeta;
+            $form->save();
+
+            $newStatus = $this->statusService->refreshFormStatus($form);
+
+            return ['extracted' => $totalExtracted, 'form_status' => $newStatus];
+        });
+
+        if ($result['extracted'] === 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Nội dung hiện tại là đoạn văn đơn giản, không tìm thấy thêm cấu trúc trường/bảng để tách.',
+            ], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'fields_count' => $result['extracted'],
+            'form_status' => $result['form_status'],
+            'message' => "Đã tự động tách {$result['extracted']} trường biểu mẫu từ nội dung OCR.",
+        ]);
+    }
+
+    /**
+     * Lưu cấu trúc biểu mẫu tự sinh của phiếu OCR tự do thành một Mẫu phiếu tái sử dụng trong DB (chỉ Admin).
+     */
+    public function saveAsTemplate(Request $request, LabelOcrForm $form): JsonResponse
+    {
+        $user = Auth::user();
+        if (! $this->permissions->canSyncTemplates($user)) {
+            abort(403, 'Chỉ Quản trị viên mới có quyền lưu mẫu phiếu mới.');
+        }
+
+        $validated = $request->validate([
+            'template_id' => ['required', 'string', 'max:64', 'regex:/^[a-z0-9][a-z0-9_-]*$/i', 'not_in:auto,freeform'],
+            'title' => 'required|string|max:255',
+            'audience' => 'nullable|string|max:255',
+        ], [
+            'template_id.required' => 'Vui lòng nhập mã mẫu phiếu.',
+            'template_id.regex' => 'Mã mẫu chỉ gồm chữ thường, số, gạch dưới hoặc gạch ngang.',
+            'template_id.not_in' => 'Mã mẫu không được trùng với từ khóa hệ thống (auto, freeform).',
+            'title.required' => 'Vui lòng nhập tên mẫu phiếu.',
+        ]);
+
+        $templateId = strtolower(trim((string) $validated['template_id']));
+        if (LabelOcrTemplate::query()->where('template_id', $templateId)->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => "Mã loại phiếu '{$templateId}' đã tồn tại.",
+            ], 422);
+        }
+
+        $formMeta = is_array($form->meta) ? $form->meta : [];
+        $autoSchema = is_array($formMeta['auto_schema'] ?? null) ? $formMeta['auto_schema'] : [];
+        $schemaFields = is_array($autoSchema['fields'] ?? null) ? $autoSchema['fields'] : [];
+
+        if (empty($schemaFields)) {
+            $schemaFields = $form->fields()
+                ->orderBy('page_no')
+                ->orderBy('id')
+                ->get()
+                ->map(fn (LabelOcrField $f) => [
+                    'id' => (string) $f->field_key,
+                    'page' => max(1, (int) $f->page_no),
+                    'question' => "Trang {$f->page_no}",
+                    'label' => (string) $f->field_key,
+                    'type' => 'text_block',
+                    'verbatim' => true,
+                    'pii' => false,
+                ])
+                ->values()
+                ->all();
+        }
+
+        if (empty($schemaFields)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Phiếu chưa có trường dữ liệu nào để lưu thành mẫu.',
+            ], 422);
+        }
+
+        $title = UnicodeNormalizer::nfc(trim((string) $validated['title'])) ?? trim((string) $validated['title']);
+        $audience = filled($validated['audience'] ?? null)
+            ? UnicodeNormalizer::nfc(trim((string) $validated['audience']))
+            : null;
+        $pagesCount = max(1, (int) $form->pages()->max('page_no'), (int) ($autoSchema['pages'] ?? 1));
+
+        $template = DB::transaction(function () use ($form, $templateId, $title, $audience, $pagesCount, $schemaFields): LabelOcrTemplate {
+            $tpl = LabelOcrTemplate::create([
+                'template_id' => $templateId,
+                'version' => '1.0',
+                'kind' => 'questionnaire',
+                'title' => $title,
+                'audience' => $audience,
+                'pages' => $pagesCount,
+                'schema' => [
+                    'template_id' => $templateId,
+                    'version' => '1.0',
+                    'kind' => 'questionnaire',
+                    'title' => $title,
+                    'audience' => $audience,
+                    'pages' => $pagesCount,
+                    'custom' => true,
+                    'fields' => $schemaFields,
+                ],
+                'synced_at' => null,
+            ]);
+
+            $form->template_id = $templateId;
+            $form->template_version = '1.0';
+            $form->save();
+
+            return $tpl;
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => "Đã lưu mẫu phiếu mới {$template->template_id} ({$template->title}).",
+            'template' => $template,
+        ], 201);
+    }
+
+    /**
      * @param  Collection<int, LabelOcrField>  $fieldsGroup
      * @param  Collection<int, LabelOcrPage>  $pagesByNo
      * @param  array<int, array<string, mixed>>  $suggestions
@@ -858,13 +1143,27 @@ class OcrWorkspaceController extends Controller
                     $preferredVariant
                 );
 
-                $items = $pgFields->map(function (LabelOcrField $f) use ($template, $form, $regionPayload): array {
+                $pageFieldBoxes = is_array($page?->meta['field_bboxes'] ?? null) ? $page->meta['field_bboxes'] : [];
+
+                $items = $pgFields->map(function (LabelOcrField $f) use ($template, $form, $regionPayload, $pageFieldBoxes): array {
                     $def = $this->statusService->resolveFieldView($template, $f->field_key);
+                    $resolvedBbox = $def['bbox'] ?? null;
+                    if ($resolvedBbox === null && is_array($pageFieldBoxes[$f->field_key] ?? null) && count($pageFieldBoxes[$f->field_key]) === 4) {
+                        $nb = array_map('floatval', array_values($pageFieldBoxes[$f->field_key]));
+                        if ($nb[2] > 0 && $nb[3] > 0) {
+                            $resolvedBbox = [
+                                (int) round($nb[0] * 1654),
+                                (int) round($nb[1] * 2339),
+                                max(8, (int) round($nb[2] * 1654)),
+                                max(8, (int) round($nb[3] * 2339)),
+                            ];
+                        }
+                    }
 
                     $item = [
                         'field_key' => $f->field_key,
                         'field_id' => $f->id,
-                        'bbox' => $def['bbox'] ?? null,
+                        'bbox' => $resolvedBbox,
                         'field_type' => $def['type'] ?? 'text_line',
                         'question' => $def['question'] ?? null,
                         'label' => $def['label'] ?? $f->field_key,
@@ -884,23 +1183,28 @@ class OcrWorkspaceController extends Controller
                     return $item;
                 })->values()->all();
 
+                $hasStructuredFreeform = $form->template_id === 'freeform'
+                    && $template !== null
+                    && is_array($template->schema)
+                    && ! empty($template->schema['fields']);
+
                 $reocrPayload = [
                     'form_id' => $form->id,
                     'page_no' => (int) $pgNo,
-                    'template_id' => $form->template_id,
+                    'template_id' => $hasStructuredFreeform ? 'freeform_structured' : $form->template_id,
                     'model_config' => $serviceConfig,
                     'items' => $items,
                 ];
-                if ($form->template_id === 'freeform') {
+                if ($form->template_id === 'freeform' && ! $hasStructuredFreeform) {
                     $reocrPayload['template_schema'] = [
                         'template_id' => 'freeform',
                         'kind' => 'freeform',
                     ];
                 } elseif ($template !== null && is_array($template->schema)) {
                     $reocrPayload['template_schema'] = [
-                        'template_id' => $template->template_id,
+                        'template_id' => $hasStructuredFreeform ? 'freeform_structured' : $template->template_id,
                         'version' => $template->version,
-                        'kind' => $template->kind,
+                        'kind' => $hasStructuredFreeform ? 'questionnaire' : $template->kind,
                         'pages' => $template->pages,
                         'fields' => $template->schema['fields'] ?? [],
                         'rows' => $template->schema['rows'] ?? [],

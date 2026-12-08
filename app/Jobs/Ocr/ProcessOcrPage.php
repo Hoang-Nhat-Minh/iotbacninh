@@ -9,6 +9,7 @@ use App\Models\Labeling\Ocr\LabelOcrJob;
 use App\Models\Labeling\Ocr\LabelOcrModel;
 use App\Models\Labeling\Ocr\LabelOcrPage;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
+use App\Services\Ocr\OcrDynamicFormParser;
 use App\Services\Ocr\OcrFormStatusService;
 use App\Services\Ocr\OcrModelService;
 use App\Services\Ocr\OcrServiceClient;
@@ -44,8 +45,10 @@ class ProcessOcrPage implements ShouldQueue
     public function handle(
         OcrServiceClient $client,
         OcrFormStatusService $statusService,
-        OcrModelService $modelService
+        OcrModelService $modelService,
+        ?OcrDynamicFormParser $dynamicParser = null
     ): void {
+        $dynamicParser ??= app(OcrDynamicFormParser::class);
         $job = LabelOcrJob::find($this->ocrJobId);
         $form = LabelOcrForm::find($this->formId);
         $page = LabelOcrPage::find($this->pageId);
@@ -249,9 +252,74 @@ class ProcessOcrPage implements ShouldQueue
                     unset($origBinary);
                 }
 
+                $structuredPageKeys = null;
+                if ($detectedTemplateId === 'freeform') {
+                    $rawPageFields = is_array($pageData['fields'] ?? null) ? $pageData['fields'] : [];
+                    $isRawFreeformPage = empty($rawPageFields)
+                        || (count($rawPageFields) === 1 && preg_match('/^p\d+\.noi_dung$/', (string) ($rawPageFields[0]['field_key'] ?? '')) === 1);
+
+                    if ($isRawFreeformPage) {
+                        $rawText = (string) ($pageData['page_markdown'] ?? ($rawPageFields[0]['ocr_text'] ?? ''));
+                        $rawWords = is_array($rawPageFields[0]['words'] ?? null) ? $rawPageFields[0]['words'] : [];
+                        $fallbackBox = is_array($rawPageFields[0]['bbox_norm'] ?? null) ? $rawPageFields[0]['bbox_norm'] : null;
+
+                        $parsed = $dynamicParser->extractStructuredPage($rawText, $detectedPageNo, $rawWords, $fallbackBox);
+                        if ($parsed['is_structured']) {
+                            $pageData['fields'] = $parsed['field_values'];
+                            $pageData['field_bboxes'] = $parsed['field_bboxes'];
+                            $structuredPageKeys = array_values(array_filter(array_map(
+                                static fn ($f) => is_array($f) ? (string) ($f['field_key'] ?? '') : '',
+                                $parsed['field_values']
+                            )));
+
+                            $formMeta = is_array($activeForm->meta) ? $activeForm->meta : [];
+                            $autoSchema = is_array($formMeta['auto_schema'] ?? null) ? $formMeta['auto_schema'] : [];
+                            $existingSchemaFields = is_array($autoSchema['fields'] ?? null) ? $autoSchema['fields'] : [];
+                            $keptOtherPages = array_values(array_filter(
+                                $existingSchemaFields,
+                                static fn ($sf) => is_array($sf) && (int) ($sf['page'] ?? 1) !== $detectedPageNo
+                            ));
+                            $mergedSchemaFields = array_merge($keptOtherPages, $parsed['schema_fields']);
+                            usort($mergedSchemaFields, static fn ($a, $b) => ((int) ($a['page'] ?? 1)) <=> ((int) ($b['page'] ?? 1)));
+
+                            $fallbackTitle = is_string($formMeta['source_filename'] ?? null) && trim($formMeta['source_filename']) !== ''
+                                ? pathinfo($formMeta['source_filename'], PATHINFO_FILENAME)
+                                : 'Phiếu OCR tự do';
+                            $resolvedTitle = (! empty($parsed['title']) && ($detectedPageNo === 1 || empty($autoSchema['title'])))
+                                ? (string) $parsed['title']
+                                : (string) ($autoSchema['title'] ?? $fallbackTitle);
+
+                            $formMeta['auto_schema'] = [
+                                'template_id' => 'freeform',
+                                'version' => '1.0',
+                                'kind' => 'questionnaire',
+                                'title' => $resolvedTitle,
+                                'pages' => max((int) ($autoSchema['pages'] ?? 1), $detectedPageNo),
+                                'auto_generated' => true,
+                                'fields' => $mergedSchemaFields,
+                            ];
+                            $activeForm->meta = $formMeta;
+
+                            if (empty($activeForm->code) && ! empty($parsed['metadata']['code'])) {
+                                $activeForm->code = UnicodeNormalizer::nfc((string) $parsed['metadata']['code']);
+                            }
+                            if (empty($activeForm->location) && ! empty($parsed['metadata']['location'])) {
+                                $activeForm->location = UnicodeNormalizer::nfc((string) $parsed['metadata']['location']);
+                            }
+                            if (empty($activeForm->surveyor) && ! empty($parsed['metadata']['surveyor'])) {
+                                $activeForm->surveyor = UnicodeNormalizer::nfc((string) $parsed['metadata']['surveyor']);
+                            }
+                            $activeForm->save();
+                        }
+                    }
+                }
+
                 $mergedFieldBboxes = is_array($existingMeta['field_bboxes'] ?? null)
                     ? $existingMeta['field_bboxes']
                     : [];
+                if ($structuredPageKeys !== null) {
+                    unset($mergedFieldBboxes[sprintf('p%02d.noi_dung', $detectedPageNo)]);
+                }
                 if (is_array($pageData['field_bboxes'] ?? null)) {
                     foreach ($pageData['field_bboxes'] as $fk => $box) {
                         if (is_string($fk) && $fk !== '' && is_array($box) && count($box) === 4) {
@@ -315,6 +383,10 @@ class ProcessOcrPage implements ShouldQueue
                         $usedModelId,
                         $job->created_by
                     );
+                }
+
+                if ($structuredPageKeys !== null) {
+                    $this->pruneStaleUneditedFields($activeForm, $detectedPageNo, $structuredPageKeys);
                 }
 
                 $job->update([
@@ -433,5 +505,29 @@ class ProcessOcrPage implements ShouldQueue
                 'align_score' => $fieldData['align_score'] ?? null,
             ], static fn ($v) => $v !== null),
         ]);
+    }
+
+    /**
+     * Dọn các trường cũ chưa qua chỉnh sửa/duyệt trên trang khi OCR tự do chuyển sang biểu mẫu có cấu trúc
+     * (ví dụ xoá `p01.noi_dung` cũ khi bấm chạy OCR lại).
+     *
+     * @param  array<int, string>  $keepFieldKeys
+     */
+    private function pruneStaleUneditedFields(LabelOcrForm $form, int $pageNo, array $keepFieldKeys): void
+    {
+        $staleFields = LabelOcrField::query()
+            ->where('form_id', $form->id)
+            ->where('page_no', $pageNo)
+            ->whereNotIn('field_key', $keepFieldKeys)
+            ->where('status', '!=', 'approved')
+            ->get();
+
+        foreach ($staleFields as $stale) {
+            $hasHumanAction = $stale->events()->whereIn('action', ['edit', 'review', 'restore'])->exists()
+                || $form->marks()->where('field_id', $stale->id)->exists();
+            if (! $hasHumanAction) {
+                $stale->delete();
+            }
+        }
     }
 }

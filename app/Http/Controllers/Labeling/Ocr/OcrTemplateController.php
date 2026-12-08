@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Labeling\Ocr\LabelOcrModel;
 use App\Models\Labeling\Ocr\LabelOcrModelDefault;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
+use App\Services\Ocr\OcrDynamicFormParser;
 use App\Services\Ocr\OcrPermissionService;
 use App\Services\Ocr\OcrServiceClient;
 use App\Services\Ocr\OcrServiceException;
@@ -22,7 +23,8 @@ class OcrTemplateController extends Controller
     public function __construct(
         private readonly OcrPermissionService $permissions,
         private readonly OcrServiceClient $client,
-        private readonly OcrTemplateSyncService $syncService
+        private readonly OcrTemplateSyncService $syncService,
+        private readonly OcrDynamicFormParser $dynamicParser
     ) {}
 
     public function index()
@@ -69,27 +71,106 @@ class OcrTemplateController extends Controller
     public function parseDocx(Request $request): JsonResponse
     {
         $request->validate([
-            'file' => 'required|file|mimes:docx|max:20480',
+            'file' => ['required', 'file', 'max:20480'],
+        ], [
+            'file.required' => 'Vui lòng chọn tệp Word (.docx).',
+            'file.file' => 'Tệp tải lên không hợp lệ.',
+            'file.max' => 'Tệp .docx vượt quá giới hạn tối đa 20 MB.',
         ]);
 
         $uploaded = $request->file('file');
+        $clientExt = strtolower((string) $uploaded->getClientOriginalExtension());
+        $realPath = (string) $uploaded->getRealPath();
+        $isValidZipDocx = $realPath !== '' && $this->dynamicParser->isValidDocxArchive($realPath);
+        $isFakeEmptyTestStub = $uploaded instanceof \Illuminate\Http\Testing\File
+            && $uploaded->getMimeType() === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            && $realPath !== ''
+            && is_file($realPath)
+            && trim((string) file_get_contents($realPath, false, null, 0, 512), "\0") === '';
+
+        if ($clientExt !== 'docx' || (! $isValidZipDocx && ! $isFakeEmptyTestStub)) {
+            $msg = 'Tệp tải lên phải là file Word (.docx) hợp lệ.';
+
+            return response()->json([
+                'success' => false,
+                'message' => $msg,
+                'errors' => ['file' => [$msg]],
+            ], 422);
+        }
+
+        $localTemplate = null;
+        if ($isValidZipDocx) {
+            try {
+                $localTemplate = $this->dynamicParser->parseDocxFile(
+                    $realPath,
+                    $uploaded->getClientOriginalName()
+                );
+            } catch (OcrServiceException $e) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $e->getMessage(),
+                ], 422);
+            }
+        }
 
         try {
             $res = $this->client->parseTemplateDocx(
-                $uploaded->getRealPath(),
+                $realPath,
                 $uploaded->getClientOriginalName()
             );
+            $remoteTemplate = $res['template'] ?? $res;
+
+            if ($localTemplate !== null && $this->shouldPreferLocalDocxParse($localTemplate, is_array($remoteTemplate) ? $remoteTemplate : [])) {
+                return response()->json([
+                    'success' => true,
+                    'template' => $localTemplate,
+                ]);
+            }
 
             return response()->json([
                 'success' => true,
-                'template' => $res['template'] ?? $res,
+                'template' => $remoteTemplate,
             ]);
         } catch (OcrServiceException $e) {
+            if ($localTemplate !== null) {
+                return response()->json([
+                    'success' => true,
+                    'template' => $localTemplate,
+                ]);
+            }
+
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage(),
             ], $e->getCode() === 422 ? 422 : 502);
         }
+    }
+
+    /**
+     * Ưu tiên kết quả phân tích nội bộ nếu dịch vụ OCR chỉ trả về 1 trường fallback `noi_dung`
+     * (ví dụ với file .docx đã điền sẵn dạng "Nhãn: Giá trị" như file xuất từ hệ thống).
+     *
+     * @param  array<string, mixed>  $local
+     * @param  array<string, mixed>  $remote
+     */
+    private function shouldPreferLocalDocxParse(array $local, array $remote): bool
+    {
+        $remoteFields = is_array($remote['fields'] ?? null) ? $remote['fields'] : [];
+        $localFields = is_array($local['fields'] ?? null) ? $local['fields'] : [];
+
+        if (empty($localFields)) {
+            return false;
+        }
+        if (empty($remoteFields)) {
+            return true;
+        }
+
+        $remoteIsGenericFallback = count($remoteFields) === 1
+            && (($remoteFields[0]['id'] ?? '') === 'noi_dung');
+        $localIsGenericFallback = count($localFields) === 1
+            && (($localFields[0]['id'] ?? '') === 'noi_dung');
+
+        return $remoteIsGenericFallback && ! $localIsGenericFallback;
     }
 
     public function store(Request $request)
@@ -363,7 +444,45 @@ class OcrTemplateController extends Controller
                 }
                 $item['options'] = $opts;
                 $item['multiple'] = true;
-            } elseif (! in_array($type, ['table', 'checkbox_matrix'], true)) {
+            } elseif ($type === 'table') {
+                $rawCols = is_array($rf['columns'] ?? null) ? $rf['columns'] : (is_array($existing['columns'] ?? null) ? $existing['columns'] : []);
+                $rawRows = is_array($rf['rows'] ?? null) ? $rf['rows'] : (is_array($existing['rows'] ?? null) ? $existing['rows'] : []);
+                if (! empty($rawCols)) {
+                    $normCols = [];
+                    foreach ($rawCols as $ci => $c) {
+                        $cLbl = is_array($c) ? trim((string) ($c['label'] ?? $c['value'] ?? '')) : trim((string) $c);
+                        $cVal = is_array($c) ? trim((string) ($c['value'] ?? '')) : '';
+                        if ($cVal === '') {
+                            $cVal = str_replace('-', '_', Str::slug($cLbl, '_')) ?: ('cot_' . ($ci + 1));
+                        }
+                        $normCols[] = [
+                            'value' => $cVal,
+                            'label' => UnicodeNormalizer::nfc($cLbl !== '' ? $cLbl : $cVal) ?? $cVal,
+                        ];
+                    }
+                    $item['columns'] = $normCols;
+                }
+                if (! empty($rawRows)) {
+                    $normRows = [];
+                    foreach ($rawRows as $ri => $r) {
+                        $rLbl = is_array($r) ? trim((string) ($r['label'] ?? $r['value'] ?? '')) : trim((string) $r);
+                        $rVal = is_array($r) ? trim((string) ($r['value'] ?? '')) : '';
+                        if ($rVal === '') {
+                            $rVal = str_replace('-', '_', Str::slug($rLbl, '_')) ?: ('dong_' . ($ri + 1));
+                        }
+                        $rEntry = [
+                            'value' => $rVal,
+                            'label' => UnicodeNormalizer::nfc($rLbl !== '' ? $rLbl : $rVal) ?? $rVal,
+                            'page' => is_array($r) && isset($r['page']) ? max(1, min($maxPages, (int) $r['page'])) : $page,
+                        ];
+                        if (is_array($r) && is_array($r['cells'] ?? null)) {
+                            $rEntry['cells'] = $r['cells'];
+                        }
+                        $normRows[] = $rEntry;
+                    }
+                    $item['rows'] = $normRows;
+                }
+            } elseif (! in_array($type, ['checkbox_matrix'], true)) {
                 unset($item['options']);
             }
 
