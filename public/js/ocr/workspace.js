@@ -97,6 +97,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const quillInstances = new Map();
     const rosterInputs = new Map();
+    // Roster rows the reviewer opened by hand ("Thêm dòng"), and whether empty rows are all shown.
+    const rosterRevealedRows = new Set();
+    let rosterShowEmptyRows = false;
+    const ROSTER_INK_MIN = 0.015;
     const checkboxSelections = new Map();
     const saveTimers = new Map();
     const dirtyFields = new Set();
@@ -1304,10 +1308,56 @@ document.addEventListener('DOMContentLoaded', function () {
             ? state.template.schema.rows
             : [];
         const unitAmount = Number((state.template && state.template.schema && state.template.schema.unit_amount) || 42000);
+        const fieldByKey = new Map(state.fields.map(f => [f.field_key, f]));
+        // Re-rendering ("Thêm dòng") must keep what was just typed: saves update state.fields only after the server answers.
+        const liveValues = new Map();
+        rosterInputs.forEach((inp, id) => liveValues.set(id, inp.value));
+        rosterInputs.clear();
+        const valueOf = f => (liveValues.has(f.id) ? liveValues.get(f.id) : (f.value || ''));
+
+        // A row counts as filled when it has text, or (for PII cells kept off online OCR) handwriting ink.
+        const rowInfos = rows.map(function (r, idx) {
+            const stt = r.stt || (idx + 1);
+            const prefix = 'row_' + String(stt).padStart(2, '0');
+            const nameField = fieldByKey.get(prefix + '.ho_ten');
+            const roleField = fieldByKey.get(prefix + '.chuc_vu_don_vi');
+            const phoneField = fieldByKey.get(prefix + '.so_dien_thoai');
+            const sigField = fieldByKey.get(prefix + '.ky_nhan');
+            const textFields = [nameField, roleField, phoneField].filter(Boolean);
+            const signed = sigField ? (sigField.value === 'signed' || (sigField.ink_ratios && sigField.ink_ratios.signed > 0.08)) : Boolean(r.signed);
+            const hasText = textFields.some(f => String(valueOf(f)).trim() !== '');
+            const inkKnown = textFields.some(f => f.ink_ratios && typeof f.ink_ratios.ink === 'number');
+            const hasInk = textFields.some(f => f.ink_ratios && Number(f.ink_ratios.ink) >= ROSTER_INK_MIN);
+            const filled = hasText || hasInk;
+            return { r: r, stt: stt, nameField: nameField, roleField: roleField, phoneField: phoneField, signed: signed, filled: filled, inkKnown: inkKnown };
+        });
+        // Forms OCR'd before text cells carried ink data cannot tell blank rows apart (the signature cell
+        // misfires on table lines), so they keep every row rather than risk hiding a handwritten one.
+        const legacyNoInk = !rowInfos.some(i => i.inkKnown);
+
+        const isVisible = info => legacyNoInk || info.filled || rosterShowEmptyRows || rosterRevealedRows.has(info.stt);
+        const visibleRows = rowInfos.filter(isVisible);
+        const filledCount = rowInfos.filter(i => i.filled).length;
+        const hiddenRows = rowInfos.filter(i => !isVisible(i));
+        const emptyCount = rowInfos.length - filledCount;
 
         const card = document.createElement('div');
         card.className = 'ocr-field-card';
-        card.innerHTML = '<div class="d-flex justify-content-between align-items-center mb-2"><span class="fw-bold">Bảng danh sách ký nhận (' + rows.length + ' dòng)</span><span class="small text-muted">Định mức ' + unitAmount.toLocaleString('vi-VN') + ' đ/người</span></div>';
+        card.innerHTML =
+            '<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">' +
+                '<span class="fw-bold">Bảng danh sách ký nhận (' + (legacyNoInk ? rows.length + ' dòng' : filledCount + '/' + rows.length + ' dòng có dữ liệu') + ')</span>' +
+                '<span class="small text-muted">Định mức ' + unitAmount.toLocaleString('vi-VN') + ' đ/người</span>' +
+            '</div>' +
+            '<div class="d-flex align-items-center flex-wrap gap-2 mb-2">' +
+                '<button type="button" class="btn btn-sm btn-outline-primary" data-roster-action="add"' + (hiddenRows.length ? '' : ' disabled') + '>+ Thêm dòng</button>' +
+                (!legacyNoInk && emptyCount > 0
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-roster-action="toggle-empty">' +
+                        (rosterShowEmptyRows ? 'Ẩn dòng trống' : 'Hiện cả ' + emptyCount + ' dòng trống') + '</button>'
+                    : '') +
+                '<span class="small text-muted">' + (legacyNoInk
+                    ? 'Phiếu OCR bằng bản cũ nên chưa biết dòng nào trống. Bấm "OCR lại trang" để tự ẩn dòng trống.'
+                    : 'Chỉ hiện dòng có chữ viết tay; dòng trống được ẩn.') + '</span>' +
+            '</div>';
 
         const wrap = document.createElement('div');
         wrap.className = 'table-responsive';
@@ -1318,34 +1368,43 @@ document.addEventListener('DOMContentLoaded', function () {
         const tbody = document.createElement('tbody');
         let signedCount = 0;
 
-        rows.forEach(function (r, idx) {
-            const stt = r.stt || (idx + 1);
-            const prefix = 'row_' + String(stt).padStart(2, '0');
-            const nameField = state.fields.find(f => f.field_key === prefix + '.ho_ten');
-            const roleField = state.fields.find(f => f.field_key === prefix + '.chuc_vu_don_vi');
-            const phoneField = state.fields.find(f => f.field_key === prefix + '.so_dien_thoai');
-            const sigField = state.fields.find(f => f.field_key === prefix + '.ky_nhan');
-            const signed = sigField ? (sigField.value === 'signed' || (sigField.ink_ratios && sigField.ink_ratios.signed > 0.08)) : Boolean(r.signed);
-            if (signed) signedCount++;
+        visibleRows.forEach(function (info) {
+            const r = info.r;
+            const stt = info.stt;
+            const nameField = info.nameField;
+            const roleField = info.roleField;
+            const phoneField = info.phoneField;
+            const signed = info.signed;
+            // Blank rows are often flagged "signed" by table lines; only rows with handwriting or typed text count.
+            if (signed && (legacyNoInk || info.filled)) signedCount++;
 
             const code = r.ma_phieu || ('B3-' + String(stt).padStart(2, '0'));
             const linked = state.linkedForms ? state.linkedForms[code] : null;
             const tr = document.createElement('tr');
+            tr.dataset.rosterStt = String(stt);
+            if (!legacyNoInk && !info.filled) tr.className = 'table-light';
 
-            const nameMismatch = linked && linked.name && nameField && nameField.value && linked.name.trim().toLowerCase() !== nameField.value.trim().toLowerCase();
+            const nameValue = nameField ? String(valueOf(nameField)) : '';
+            const nameMismatch = linked && linked.name && nameValue && linked.name.trim().toLowerCase() !== nameValue.trim().toLowerCase();
 
             tr.innerHTML =
                 '<td class="mono">' + escapeHtml(stt) + '</td>' +
-                '<td><input type="text" class="form-control form-control-sm ocr-roster-input" data-field-id="' + (nameField ? nameField.id : '') + '" value="' + escapeAttr(nameField ? (nameField.value || '') : (r.ho_ten || '')) + '">' +
+                '<td><input type="text" class="form-control form-control-sm ocr-roster-input" data-field-id="' + (nameField ? nameField.id : '') + '" value="' + escapeAttr(nameField ? nameValue : (r.ho_ten || '')) + '">' +
                 (nameMismatch ? '<div class="text-danger small mt-1">Khác tên phiếu ' + escapeHtml(code) + ': ' + escapeHtml(linked.name) + '</div>' : '') + '</td>' +
-                '<td><input type="text" class="form-control form-control-sm ocr-roster-input" data-field-id="' + (roleField ? roleField.id : '') + '" value="' + escapeAttr(roleField ? (roleField.value || '') : (r.chuc_vu_don_vi || '')) + '"></td>' +
-                '<td><input type="text" class="form-control form-control-sm mono ocr-roster-input" data-field-id="' + (phoneField ? phoneField.id : '') + '" value="' + escapeAttr(phoneField ? (phoneField.value || '') : (r.so_dien_thoai || '')) + '"></td>' +
+                '<td><input type="text" class="form-control form-control-sm ocr-roster-input" data-field-id="' + (roleField ? roleField.id : '') + '" value="' + escapeAttr(roleField ? valueOf(roleField) : (r.chuc_vu_don_vi || '')) + '"></td>' +
+                '<td><input type="text" class="form-control form-control-sm mono ocr-roster-input" data-field-id="' + (phoneField ? phoneField.id : '') + '" value="' + escapeAttr(phoneField ? valueOf(phoneField) : (r.so_dien_thoai || '')) + '"></td>' +
                 '<td class="mono">' + (linked ? '<a href="' + escapeAttr(linked.url) + '" class="fw-semibold">' + escapeHtml(code) + '</a>' : escapeHtml(code)) + '</td>' +
                 '<td class="mono text-end">' + unitAmount.toLocaleString('vi-VN') + '</td>' +
                 '<td><span class="ocr-badge ' + (signed ? 'ocr-badge-approved' : 'ocr-badge-pending') + '">' + (signed ? 'Đã ký' : 'Chưa ký') + '</span></td>';
 
             tbody.appendChild(tr);
         });
+
+        if (visibleRows.length === 0) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = '<td colspan="7" class="text-center text-muted py-4">Chưa phát hiện dòng nào có chữ viết tay. Bấm <strong>+ Thêm dòng</strong> để nhập tay.</td>';
+            tbody.appendChild(tr);
+        }
 
         tbl.appendChild(tbody);
         wrap.appendChild(tbl);
@@ -1363,6 +1422,18 @@ document.addEventListener('DOMContentLoaded', function () {
         card.appendChild(footer);
 
         fieldsContainer.appendChild(card);
+
+        card.querySelector('[data-roster-action="add"]')?.addEventListener('click', function () {
+            const next = hiddenRows[0];
+            if (!next) return;
+            rosterRevealedRows.add(next.stt);
+            renderRosterTable();
+            fieldsContainer.querySelector('tr[data-roster-stt="' + next.stt + '"] .ocr-roster-input:not([disabled])')?.focus();
+        });
+        card.querySelector('[data-roster-action="toggle-empty"]')?.addEventListener('click', function () {
+            rosterShowEmptyRows = !rosterShowEmptyRows;
+            renderRosterTable();
+        });
 
         fieldsContainer.querySelectorAll('.ocr-roster-input').forEach(function (inp) {
             const fId = Number(inp.dataset.fieldId);
