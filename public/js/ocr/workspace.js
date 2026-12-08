@@ -99,8 +99,8 @@ document.addEventListener('DOMContentLoaded', function () {
     const rosterInputs = new Map();
     // Roster rows the reviewer opened by hand ("Thêm dòng"), and whether empty rows are all shown.
     const rosterRevealedRows = new Set();
+    const rosterDeletedRows = new Set();
     let rosterShowEmptyRows = false;
-    const ROSTER_INK_MIN = 0.015;
     const checkboxSelections = new Map();
     const saveTimers = new Map();
     const dirtyFields = new Set();
@@ -1331,22 +1331,22 @@ document.addEventListener('DOMContentLoaded', function () {
             const prefix = 'row_' + String(stt).padStart(2, '0');
             const textFields = ['ho_ten', 'chuc_vu_don_vi', 'so_dien_thoai'].map(k => fieldByKey.get(prefix + '.' + k));
             const sigField = fieldByKey.get(prefix + '.ky_nhan');
-            const present = textFields.filter(Boolean);
             return {
                 r: r,
                 stt: stt,
                 textFields: textFields,
-                signed: sigField ? sigField.value === 'signed' : Boolean(r.signed),
-                inkKnown: present.some(f => f.ink_ratios && typeof f.ink_ratios.ink === 'number'),
-                hasInk: present.some(f => f.ink_ratios && Number(f.ink_ratios.ink) >= ROSTER_INK_MIN)
+                sigField: sigField,
+                signed: sigField ? valueOf(sigField) === 'signed' : Boolean(r.signed)
             };
         });
-        // A row is filled when it has handwriting ink or text (typed or OCR'd).
-        const isFilled = info => info.hasInk || info.textFields.some(f => f && hasTextIn(f));
-        // Forms OCR'd before cells carried ink data cannot tell blank rows apart (the old signature check
-        // misfired on table lines), so they keep every row rather than risk hiding a handwritten one.
-        const legacyNoInk = !rowInfos.some(i => i.inkKnown);
-        const isVisible = info => legacyNoInk || rosterShowEmptyRows || rosterRevealedRows.has(info.stt) || isFilled(info);
+        // The whole roster is read by LlamaParse: a row is filled when it has text (OCR'd or typed), and
+        // "signed" is what LlamaParse saw in its "Ký nhận" cell. A row nobody filled in is not paid.
+        const rowHasText = info => info.textFields.some(f => f && hasTextIn(f));
+        const isFilled = rowHasText;
+        const isSigned = info => info.signed && isFilled(info);
+        const canEditRow = info => !info.textFields.some(f => f && f.pii_masked);
+        const isVisible = info => rosterShowEmptyRows || rosterRevealedRows.has(info.stt)
+            || (isFilled(info) && !rosterDeletedRows.has(info.stt));
         const visibleRows = rowInfos.filter(isVisible);
         const hiddenRows = rowInfos.filter(i => !isVisible(i));
         const emptyCount = rowInfos.filter(i => !isFilled(i)).length;
@@ -1360,13 +1360,11 @@ document.addEventListener('DOMContentLoaded', function () {
             '</div>' +
             '<div class="d-flex align-items-center flex-wrap gap-2 mb-2">' +
                 '<button type="button" class="btn btn-sm btn-outline-primary" data-roster-action="add"' + (hiddenRows.length ? '' : ' disabled') + '>+ Thêm dòng</button>' +
-                (!legacyNoInk && emptyCount > 0
+                (emptyCount > 0
                     ? '<button type="button" class="btn btn-sm btn-outline-secondary" data-roster-action="toggle-empty">' +
                         (rosterShowEmptyRows ? 'Ẩn dòng trống' : 'Hiện cả ' + emptyCount + ' dòng trống') + '</button>'
                     : '') +
-                '<span class="small text-muted">' + (legacyNoInk
-                    ? 'Phiếu OCR bằng bản cũ nên chưa biết dòng nào trống. Bấm "OCR lại trang" để tự ẩn dòng trống.'
-                    : 'Chỉ hiện dòng có chữ viết tay; dòng trống được ẩn.') + '</span>' +
+                '<span class="small text-muted">Chỉ hiện dòng LlamaParse đọc được chữ; dòng trống được ẩn. Bấm ô Ký nhận để sửa.</span>' +
             '</div>';
 
         const inputHtml = function (f, extraClass, fallback) {
@@ -1374,13 +1372,20 @@ document.addEventListener('DOMContentLoaded', function () {
             return '<input type="text" class="form-control form-control-sm ocr-roster-input ' + extraClass + '" data-field-id="' + f.id + '" value="' +
                 escapeAttr(f.pii_masked ? (f.value || '') : valueOf(f)) + '"' + (f.pii_masked ? ' disabled' : '') + '>';
         };
-        const signedBadge = signed => '<span class="ocr-badge ' + (signed ? 'ocr-badge-approved' : 'ocr-badge-pending') + '">' + (signed ? 'Đã ký' : 'Chưa ký') + '</span>';
+        const setSignButton = function (btn, info) {
+            const signed = isSigned(info);
+            const editable = Boolean(info.sigField) && isFilled(info);
+            btn.className = 'ocr-badge ocr-roster-sign ' + (signed ? 'ocr-badge-approved' : 'ocr-badge-pending');
+            btn.textContent = signed ? 'Đã ký' : 'Chưa ký';
+            btn.disabled = !editable;
+            btn.title = !info.sigField ? '' : (editable ? 'Bấm để đổi Đã ký / Chưa ký' : 'Nhập họ tên trước khi đánh dấu đã ký');
+        };
 
         const wrap = document.createElement('div');
         wrap.className = 'table-responsive';
         const tbl = document.createElement('table');
         tbl.className = 'ocr-roster-table';
-        tbl.innerHTML = '<thead><tr><th>STT</th><th>Họ và tên</th><th>Chức vụ / Đơn vị</th><th>SĐT</th><th>Mã phiếu</th><th>Số tiền</th><th>Ký nhận</th></tr></thead>';
+        tbl.innerHTML = '<thead><tr><th>STT</th><th>Họ và tên</th><th>Chức vụ / Đơn vị</th><th>SĐT</th><th>Mã phiếu</th><th>Số tiền</th><th>Ký nhận</th><th></th></tr></thead>';
         const tbody = document.createElement('tbody');
 
         visibleRows.forEach(function (info) {
@@ -1393,7 +1398,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const nameMismatch = linked && linked.name && nameValue && linked.name.trim().toLowerCase() !== nameValue.trim().toLowerCase();
             const tr = document.createElement('tr');
             tr.dataset.rosterStt = String(stt);
-            if (!legacyNoInk && !isFilled(info)) tr.className = 'table-light';
+            if (!isFilled(info)) tr.className = 'table-light';
             tr.innerHTML =
                 '<td class="mono">' + escapeHtml(stt) + '</td>' +
                 '<td>' + inputHtml(nameField, '', r.ho_ten) +
@@ -1402,12 +1407,16 @@ document.addEventListener('DOMContentLoaded', function () {
                 '<td>' + inputHtml(phoneField, 'mono', r.so_dien_thoai) + '</td>' +
                 '<td class="mono">' + (linked ? '<a href="' + escapeAttr(linked.url) + '" class="fw-semibold">' + escapeHtml(code) + '</a>' : escapeHtml(code)) + '</td>' +
                 '<td class="mono text-end">' + unitAmount.toLocaleString('vi-VN') + '</td>' +
-                '<td>' + signedBadge(info.signed) + '</td>';
+                '<td><button type="button" data-roster-sign="' + escapeAttr(stt) + '"></button></td>' +
+                '<td>' + (canEditRow(info)
+                    ? '<button type="button" class="btn btn-sm btn-link text-danger p-0" data-roster-delete="' + escapeAttr(stt) + '" title="Xóa dòng ' + escapeAttr(stt) + '" aria-label="Xóa dòng ' + escapeAttr(stt) + '"><i class="bi bi-x-lg"></i></button>'
+                    : '') + '</td>';
+            setSignButton(tr.querySelector('[data-roster-sign]'), info);
             tbody.appendChild(tr);
         });
         if (visibleRows.length === 0) {
             const tr = document.createElement('tr');
-            tr.innerHTML = '<td colspan="7" class="text-center text-muted py-4">Chưa phát hiện dòng nào có chữ viết tay. Bấm <strong>+ Thêm dòng</strong> để nhập tay.</td>';
+            tr.innerHTML = '<td colspan="8" class="text-center text-muted py-4">LlamaParse chưa đọc được dòng nào có chữ. Bấm <strong>+ Thêm dòng</strong> để nhập tay.</td>';
             tbody.appendChild(tr);
         }
         tbl.appendChild(tbody);
@@ -1427,7 +1436,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 const label = '<label class="form-label small text-muted mb-1">' + escapeHtml(f.label || f.field_key) + '</label>';
                 if (f.type === 'signature') {
                     col.className = 'col-md-4';
-                    col.innerHTML = label + '<div>' + signedBadge(f.value === 'signed') + '</div>';
+                    col.innerHTML = label + '<div><button type="button" class="ocr-badge ocr-roster-sign" data-footer-sign="' + f.id + '" title="Bấm để đổi Đã ký / Chưa ký"' +
+                        (f.pii_masked ? ' disabled' : '') + '></button></div>';
                 } else {
                     col.className = f.type === 'text_block' ? 'col-12' : 'col-md-4';
                     col.innerHTML = label + inputHtml(f, f.type === 'money' || f.type === 'number' ? 'mono' : '', '');
@@ -1445,9 +1455,12 @@ document.addEventListener('DOMContentLoaded', function () {
         // Recomputed on every keystroke so the totals follow what the reviewer types.
         function updateSummary() {
             const filledCount = rowInfos.filter(isFilled).length;
-            titleEl.textContent = 'Bảng danh sách ký nhận (' + (legacyNoInk ? rows.length + ' dòng' : filledCount + '/' + rows.length + ' dòng có dữ liệu') + ')';
-            // Blank rows are often flagged "signed" by table lines; only rows with handwriting or text count.
-            const signedCount = rowInfos.filter(i => i.signed && (legacyNoInk || isFilled(i))).length;
+            titleEl.textContent = 'Bảng danh sách ký nhận (' + filledCount + '/' + rows.length + ' dòng có dữ liệu)';
+            const signedCount = rowInfos.filter(isSigned).length;
+            card.querySelectorAll('[data-roster-sign]').forEach(function (btn) {
+                const info = rowInfos.find(i => String(i.stt) === btn.dataset.rosterSign);
+                if (info) setSignButton(btn, info);
+            });
             const totalMoney = signedCount * unitAmount;
             const paperMoney = ['tong_so_tien', 'tong_cong']
                 .map(k => fieldByKey.get(k))
@@ -1460,7 +1473,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (paperMoney !== undefined && paperMoney !== totalMoney) {
                 issues.push('tổng tiền viết tay là ' + paperMoney.toLocaleString('vi-VN') + ' đ');
             }
-            if (!legacyNoInk && paperPeople !== null && paperPeople > 0 && paperPeople !== filledCount) {
+            if (paperPeople !== null && paperPeople > 0 && paperPeople !== filledCount) {
                 issues.push('ghi ' + paperPeople + ' người nhưng có ' + filledCount + ' dòng có dữ liệu');
             }
             summary.className = 'p-3 rounded-3 mt-3 ' + (issues.length ? 'ocr-badge-needs_review' : 'ocr-badge-approved');
@@ -1474,13 +1487,70 @@ document.addEventListener('DOMContentLoaded', function () {
         card.querySelector('[data-roster-action="add"]')?.addEventListener('click', function () {
             const next = hiddenRows[0];
             if (!next) return;
+            rosterDeletedRows.delete(next.stt);
             rosterRevealedRows.add(next.stt);
+            // An empty row's "signed" can only be left over from an older OCR run: start the new row unsigned.
+            if (!rowHasText(next) && next.sigField && next.sigField.value === 'signed') {
+                next.sigField.value = '';
+                persistField(next.sigField.id, {value: '', status: 'edited'});
+            }
             renderRosterTable();
             fieldsContainer.querySelector('tr[data-roster-stt="' + next.stt + '"] .ocr-roster-input:not([disabled])')?.focus();
         });
         card.querySelector('[data-roster-action="toggle-empty"]')?.addEventListener('click', function () {
             rosterShowEmptyRows = !rosterShowEmptyRows;
             renderRosterTable();
+        });
+
+        card.querySelectorAll('[data-roster-sign]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const info = rowInfos.find(i => String(i.stt) === btn.dataset.rosterSign);
+                if (!info || !info.sigField || btn.disabled) return;
+                info.signed = !isSigned(info);
+                info.sigField.value = info.signed ? 'signed' : '';
+                persistField(info.sigField.id, {value: info.sigField.value, status: 'edited'});
+                updateSummary();
+            });
+        });
+        card.querySelectorAll('[data-footer-sign]').forEach(function (btn) {
+            const f = state.fields.find(x => String(x.id) === btn.dataset.footerSign);
+            if (!f) return;
+            const paint = function () {
+                const signed = f.value === 'signed';
+                btn.classList.toggle('ocr-badge-approved', signed);
+                btn.classList.toggle('ocr-badge-pending', !signed);
+                btn.textContent = signed ? 'Đã ký' : 'Chưa ký';
+            };
+            paint();
+            btn.addEventListener('click', function () {
+                f.value = f.value === 'signed' ? '' : 'signed';
+                persistField(f.id, {value: f.value, status: 'edited'});
+                paint();
+            });
+        });
+        card.querySelectorAll('[data-roster-delete]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const info = rowInfos.find(i => String(i.stt) === btn.dataset.rosterDelete);
+                if (!info) return;
+                const hasData = rowHasText(info) || info.signed;
+                if (hasData && !window.confirm('Xóa dữ liệu dòng ' + info.stt + ' (họ tên, chức vụ, SĐT, ký nhận)?')) return;
+                info.textFields.concat([info.sigField]).forEach(function (f) {
+                    if (!f || f.pii_masked) return;
+                    const inp = rosterInputs.get(f.id);
+                    const hadValue = String(f.value || '') !== '' || Boolean(inp && inp.value !== '');
+                    if (inp) inp.value = '';
+                    if (hadValue) {
+                        f.value = '';
+                        persistField(f.id, {value: '', status: 'edited'});
+                    }
+                    dirtyFields.delete(f.id);
+                });
+                info.signed = false;
+                rosterRevealedRows.delete(info.stt);
+                rosterDeletedRows.add(info.stt);
+                updateSavePageButton();
+                renderRosterTable();
+            });
         });
 
         card.querySelectorAll('.ocr-roster-input').forEach(function (inp) {
