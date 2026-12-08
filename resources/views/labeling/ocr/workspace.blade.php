@@ -4,7 +4,7 @@
 
 @push('styles')
     <link rel="stylesheet" href="{{ asset('vendor/ocr/quill.snow.css') }}">
-    <link rel="stylesheet" href="{{ asset('css/ocr.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/ocr.css') }}?v={{ @filemtime(public_path('css/ocr.css')) ?: 1 }}">
 @endpush
 
 @section('content')

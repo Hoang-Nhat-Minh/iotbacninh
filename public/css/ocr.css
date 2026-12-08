@@ -1177,6 +1177,17 @@
     text-transform: uppercase;
 }
 
+.ocr-roster-sign {
+    border: 0;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ocr-roster-sign:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
 /* Chỉ báo tự động lưu kiểu Google Docs trên thanh công cụ */
 .ocr-autosave-pill {
     display: inline-flex;
