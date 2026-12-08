@@ -337,5 +337,5 @@
         <script src="{{ asset('vendor/ocr/yjs.min.js') }}"></script>
         <script src="{{ asset('js/ocr/collaboration.js') }}"></script>
     @endif
-    <script src="{{ asset('js/ocr/workspace.js') }}"></script>
+    <script src="{{ asset('js/ocr/workspace.js') }}?v={{ @filemtime(public_path('js/ocr/workspace.js')) ?: 1 }}"></script>
 @endpush
