@@ -5,20 +5,23 @@ namespace App\Http\Controllers\Labeling\Ocr;
 use App\Http\Controllers\Controller;
 use App\Jobs\Ocr\ProcessOcrPage;
 use App\Models\Labeling\Ocr\LabelOcrBatch;
-use App\Models\Labeling\Ocr\LabelOcrField;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrJob;
 use App\Models\Labeling\Ocr\LabelOcrModel;
 use App\Models\Labeling\Ocr\LabelOcrPage;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
+use App\Services\Ocr\OcrDynamicFormParser;
 use App\Services\Ocr\OcrModelService;
 use App\Services\Ocr\OcrPermissionService;
 use App\Services\Ocr\OcrServiceClient;
+use App\Services\Ocr\OcrStructuredFormService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
 class OcrFormController extends Controller
@@ -26,7 +29,9 @@ class OcrFormController extends Controller
     public function __construct(
         private readonly OcrPermissionService $permissions,
         private readonly OcrServiceClient $client,
-        private readonly OcrModelService $modelService
+        private readonly OcrModelService $modelService,
+        private readonly OcrDynamicFormParser $dynamicParser,
+        private readonly OcrStructuredFormService $structuredForms
     ) {}
 
     public function index(Request $request)
@@ -239,7 +244,32 @@ class OcrFormController extends Controller
     {
         $validated = $request->validate([
             'files' => 'required|array|min:1|max:50',
-            'files.*' => 'file|mimes:png,jpg,jpeg,webp,pdf|max:20480',
+            'files.*' => [
+                'file',
+                'max:20480',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (! $value instanceof UploadedFile) {
+                        $fail('Tệp tải lên không hợp lệ.');
+
+                        return;
+                    }
+                    $clientExt = strtolower((string) $value->getClientOriginalExtension());
+                    if (in_array($clientExt, ['md', 'markdown'], true)) {
+                        $realPath = (string) $value->getRealPath();
+                        $raw = ($realPath !== '' && is_file($realPath)) ? (string) file_get_contents($realPath) : '';
+                        if (! $this->dynamicParser->isValidUtf8MarkdownContent($raw)) {
+                            $fail('Tệp Markdown phải là văn bản UTF-8 hợp lệ và không rỗng.');
+                        }
+
+                        return;
+                    }
+
+                    $mimeCheck = Validator::make(['f' => $value], ['f' => 'mimes:png,jpg,jpeg,webp,pdf']);
+                    if ($mimeCheck->fails()) {
+                        $fail('Tệp tải lên phải là ảnh (PNG, JPG, WEBP), PDF hoặc Markdown (.md).');
+                    }
+                },
+            ],
             'template_hint' => ['nullable', 'string', 'max:64', 'regex:/^[a-z0-9][a-z0-9_-]*$/i'],
             'model_id' => 'nullable|integer|exists:label_ocr_models,id',
             'batch_name' => 'nullable|string|max:255',
@@ -254,16 +284,21 @@ class OcrFormController extends Controller
             abort(403, 'Bạn không có quyền tải lên danh sách chứa thông tin cá nhân.');
         }
 
+        $uploadedFiles = $request->file('files');
+        $hasNonMarkdownFiles = collect($uploadedFiles)->contains(
+            static fn (UploadedFile $f) => ! in_array(strtolower((string) $f->getClientOriginalExtension()), ['md', 'markdown'], true)
+        );
+
         $modelId = isset($validated['model_id']) ? (int) $validated['model_id'] : null;
         if ($modelId !== null) {
             $chosenModel = LabelOcrModel::find($modelId);
             if ($chosenModel === null || ! $chosenModel->enabled) {
                 abort(422, 'Mô hình OCR được chọn hiện đang tắt.');
             }
-            if (in_array($chosenModel->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($chosenModel)) {
+            if ($hasNonMarkdownFiles && in_array($chosenModel->provider, ['openai_compatible', 'llamaparse'], true) && ! $this->modelService->hasApiKey($chosenModel)) {
                 abort(422, 'Mô hình Online được chọn chưa có API key.');
             }
-        } else {
+        } elseif ($hasNonMarkdownFiles) {
             $defaultModel = $this->modelService->resolveDefaultModel(
                 $templateHint,
                 userId: $user?->id
@@ -294,12 +329,32 @@ class OcrFormController extends Controller
         $createdForms = [];
         $createdJobs = [];
 
-        foreach ($request->file('files') as $index => $uploadedFile) {
+        foreach ($uploadedFiles as $index => $uploadedFile) {
+            $clientExt = strtolower((string) $uploadedFile->getClientOriginalExtension());
+            if (in_array($clientExt, ['md', 'markdown'], true)) {
+                [$mdForm, $mdJob] = $this->structuredForms->ingestMarkdownUpload(
+                    $uploadedFile,
+                    $batch,
+                    $disk,
+                    $templateHint,
+                    $latestTpl,
+                    $initialVersion,
+                    $index,
+                    $user?->id
+                );
+                $createdForms[] = [
+                    'id' => $mdForm->id,
+                    'status' => $mdForm->status,
+                    'filename' => $uploadedFile->getClientOriginalName(),
+                ];
+                $createdJobs[] = $mdJob->id;
+                continue;
+            }
+
             // Không tin phần mở rộng do client gửi (vd. "x.php" chứa nội dung PNG vẫn qua rule mimes)
             $allowedExt = ['png', 'jpg', 'jpeg', 'webp', 'pdf'];
             $ext = strtolower((string) ($uploadedFile->guessExtension() ?: ''));
             if (! in_array($ext, $allowedExt, true)) {
-                $clientExt = strtolower((string) $uploadedFile->getClientOriginalExtension());
                 $ext = in_array($clientExt, $allowedExt, true) ? $clientExt : 'png';
             }
             $storedName = Str::uuid()->toString() . '.' . $ext;
@@ -349,10 +404,14 @@ class OcrFormController extends Controller
             $createdJobs[] = $ocrJob->id;
         }
 
+        $msg = $hasNonMarkdownFiles
+            ? 'Đã tiếp nhận ' . count($createdForms) . ' tệp vào hàng đợi xử lý OCR.'
+            : 'Đã đọc ' . count($createdForms) . ' tệp Markdown và tự động tạo biểu mẫu đối soát.';
+
         if ($request->expectsJson()) {
             return response()->json([
                 'success' => true,
-                'message' => 'Đã tiếp nhận ' . count($createdForms) . ' tệp vào hàng đợi xử lý OCR.',
+                'message' => $msg,
                 'batch_id' => $batch->id,
                 'forms' => $createdForms,
                 'job_ids' => $createdJobs,
@@ -361,7 +420,7 @@ class OcrFormController extends Controller
 
         return redirect()
             ->route('labeler.ocr.index')
-            ->with('success', 'Đã tiếp nhận ' . count($createdForms) . ' tệp vào hàng đợi OCR.');
+            ->with('success', $msg);
     }
 
     public function retry(Request $request, LabelOcrForm $form)

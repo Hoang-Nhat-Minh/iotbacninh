@@ -2364,9 +2364,8 @@ document.addEventListener('DOMContentLoaded', function () {
     extractFieldsBtn?.addEventListener('click', async function () {
         if (!extractFieldsUrl) return;
         await flushPendingSaves();
-        const origHtml = extractFieldsBtn.innerHTML;
         extractFieldsBtn.disabled = true;
-        extractFieldsBtn.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Đang tách biểu mẫu…';
+        setBtnIconLabel(extractFieldsBtn, 'bi-hourglass-split', 'Đang tách biểu mẫu…');
         setSaveStatus('Đang tự động phân tích cấu trúc biểu mẫu...', false);
         try {
             const res = await fetch(extractFieldsUrl, {
@@ -2385,7 +2384,7 @@ document.addEventListener('DOMContentLoaded', function () {
             setSaveStatus(err.message || 'Lỗi khi tách biểu mẫu.', true);
         } finally {
             extractFieldsBtn.disabled = false;
-            extractFieldsBtn.innerHTML = origHtml;
+            setBtnIconLabel(extractFieldsBtn, 'bi-layout-text-window-reverse', 'Tách thành biểu mẫu');
         }
     });
 

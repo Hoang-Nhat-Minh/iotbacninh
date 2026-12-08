@@ -14,6 +14,7 @@ use App\Services\Ocr\OcrFormStatusService;
 use App\Services\Ocr\OcrModelService;
 use App\Services\Ocr\OcrServiceClient;
 use App\Services\Ocr\OcrServiceException;
+use App\Services\Ocr\OcrStructuredFormService;
 use App\Support\UnicodeNormalizer;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -46,9 +47,11 @@ class ProcessOcrPage implements ShouldQueue
         OcrServiceClient $client,
         OcrFormStatusService $statusService,
         OcrModelService $modelService,
-        ?OcrDynamicFormParser $dynamicParser = null
+        ?OcrDynamicFormParser $dynamicParser = null,
+        ?OcrStructuredFormService $structuredForms = null
     ): void {
         $dynamicParser ??= app(OcrDynamicFormParser::class);
+        $structuredForms ??= app(OcrStructuredFormService::class);
         $job = LabelOcrJob::find($this->ocrJobId);
         $form = LabelOcrForm::find($this->formId);
         $page = LabelOcrPage::find($this->pageId);
@@ -272,43 +275,14 @@ class ProcessOcrPage implements ShouldQueue
                                 $parsed['field_values']
                             )));
 
-                            $formMeta = is_array($activeForm->meta) ? $activeForm->meta : [];
-                            $autoSchema = is_array($formMeta['auto_schema'] ?? null) ? $formMeta['auto_schema'] : [];
-                            $existingSchemaFields = is_array($autoSchema['fields'] ?? null) ? $autoSchema['fields'] : [];
-                            $keptOtherPages = array_values(array_filter(
-                                $existingSchemaFields,
-                                static fn ($sf) => is_array($sf) && (int) ($sf['page'] ?? 1) !== $detectedPageNo
-                            ));
-                            $mergedSchemaFields = array_merge($keptOtherPages, $parsed['schema_fields']);
-                            usort($mergedSchemaFields, static fn ($a, $b) => ((int) ($a['page'] ?? 1)) <=> ((int) ($b['page'] ?? 1)));
-
-                            $fallbackTitle = is_string($formMeta['source_filename'] ?? null) && trim($formMeta['source_filename']) !== ''
-                                ? pathinfo($formMeta['source_filename'], PATHINFO_FILENAME)
-                                : 'Phiếu OCR tự do';
-                            $resolvedTitle = (! empty($parsed['title']) && ($detectedPageNo === 1 || empty($autoSchema['title'])))
-                                ? (string) $parsed['title']
-                                : (string) ($autoSchema['title'] ?? $fallbackTitle);
-
-                            $formMeta['auto_schema'] = [
-                                'template_id' => 'freeform',
-                                'version' => '1.0',
-                                'kind' => 'questionnaire',
-                                'title' => $resolvedTitle,
-                                'pages' => max((int) ($autoSchema['pages'] ?? 1), $detectedPageNo),
-                                'auto_generated' => true,
-                                'fields' => $mergedSchemaFields,
-                            ];
-                            $activeForm->meta = $formMeta;
-
-                            if (empty($activeForm->code) && ! empty($parsed['metadata']['code'])) {
-                                $activeForm->code = UnicodeNormalizer::nfc((string) $parsed['metadata']['code']);
-                            }
-                            if (empty($activeForm->location) && ! empty($parsed['metadata']['location'])) {
-                                $activeForm->location = UnicodeNormalizer::nfc((string) $parsed['metadata']['location']);
-                            }
-                            if (empty($activeForm->surveyor) && ! empty($parsed['metadata']['surveyor'])) {
-                                $activeForm->surveyor = UnicodeNormalizer::nfc((string) $parsed['metadata']['surveyor']);
-                            }
+                            $structuredForms->applyAutoSchemaAndMetadata(
+                                $activeForm,
+                                $parsed['schema_fields'],
+                                $parsed['title'],
+                                $parsed['metadata'],
+                                $detectedPageNo,
+                                $detectedPageNo
+                            );
                             $activeForm->save();
                         }
                     }

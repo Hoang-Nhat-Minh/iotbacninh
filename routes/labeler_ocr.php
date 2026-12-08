@@ -60,6 +60,7 @@ Route::prefix('ocr')->name('labeler.ocr.')->group(function () {
         Route::put('/templates/{template}/pages/{page}/boxes', [OcrTemplateLayoutController::class, 'save'])->name('templates.boxes');
         Route::post('/templates/sync', [OcrTemplateController::class, 'sync'])->name('templates.sync');
         Route::post('/templates/parse-docx', [OcrTemplateController::class, 'parseDocx'])->name('templates.parse_docx');
+        Route::post('/templates/parse-file', [OcrTemplateController::class, 'parseDocx'])->name('templates.parse_file');
         Route::post('/templates/freeform-default', [OcrTemplateController::class, 'saveFreeformDefault'])->name('templates.freeform_default');
         Route::post('/templates', [OcrTemplateController::class, 'store'])->name('templates.store');
         Route::put('/templates/{template}', [OcrTemplateController::class, 'update'])->name('templates.update');

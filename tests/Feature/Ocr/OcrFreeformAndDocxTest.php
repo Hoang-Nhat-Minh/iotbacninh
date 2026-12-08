@@ -397,4 +397,183 @@ XML;
         $this->assertTrue($fields->contains(fn ($f) => ($f['label'] ?? '') === 'Người báo cáo' && ($f['value'] ?? '') === 'Lê Văn C'));
         $this->assertTrue($fields->contains(fn ($f) => ($f['type'] ?? '') === 'checkbox_group' && ($f['value'] ?? '') === 'binh_thuong'));
     }
+
+    public function test_parse_template_supports_markdown_including_numbered_questions_checkboxes_tables_and_rejects_binary_md(): void
+    {
+        $admin = $this->createUserWithRole('admin', 'Quản trị', '3005');
+
+        $mdContent = implode("\n", [
+            '# PHIẾU KHẢO SÁT CÂY ĂN QUẢ',
+            'Đối tượng: Hợp tác xã',
+            '',
+            '1. Tên hợp tác xã: HTX Vải Lục Ngạn',
+            '2. Quy mô diện tích: 15 ha',
+            '3. Tiêu chuẩn sản xuất áp dụng:',
+            '- [x] VietGAP',
+            '- [ ] GlobalGAP',
+            '- [ ] Hữu cơ',
+            '',
+            '| Loại cây | Diện tích | Sản lượng |',
+            '|---|---|---|',
+            '| Vải thiều | 10 ha | 80 tấn |',
+        ]);
+
+        $mdFile = UploadedFile::fake()->createWithContent('phieu_cay_an_qua.md', $mdContent);
+
+        $res = $this->actingAs($admin)
+            ->postJson('/labeler/ocr/templates/parse-file', ['file' => $mdFile])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('source_type', 'markdown')
+            ->assertJsonPath('template.title', 'PHIẾU KHẢO SÁT CÂY ĂN QUẢ')
+            ->assertJsonPath('template.audience', 'Hợp tác xã');
+
+        $fields = collect($res->json('template.fields'));
+        $this->assertTrue($fields->contains(fn ($f) => ($f['question'] ?? '') === 'Câu 1' && ($f['label'] ?? '') === 'Tên hợp tác xã'));
+        $this->assertTrue($fields->contains(fn ($f) => ($f['question'] ?? '') === 'Câu 2' && ($f['type'] ?? '') === 'number'));
+        $this->assertTrue($fields->contains(fn ($f) => ($f['type'] ?? '') === 'checkbox_group' && count($f['options'] ?? []) === 3));
+
+        $tbl = $fields->firstWhere('type', 'table');
+        $this->assertNotNull($tbl);
+        $this->assertCount(2, $tbl['columns']);
+        $this->assertCount(1, $tbl['rows']);
+
+        // Tệp nhị phân giả danh .md phải bị chặn 422
+        $binaryMd = UploadedFile::fake()->createWithContent('bad.md', "\x00\x01\x02BINARY");
+        $this->actingAs($admin)
+            ->postJson('/labeler/ocr/templates/parse-docx', ['file' => $binaryMd])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+    }
+
+    public function test_parse_template_supports_pdf_structure_ocr_and_rejects_fake_pdf(): void
+    {
+        $this->seed(OcrModelSeeder::class);
+        $admin = $this->createUserWithRole('admin', 'Quản trị', '3006');
+
+        $llamaModel = LabelOcrModel::where('provider', 'llamaparse')->firstOrFail();
+        $llamaModel->update(['enabled' => true, 'secret' => 'llx-pdf-tpl-test']);
+
+        $capturedBodies = [];
+        Http::fake([
+            '*/v1/process' => function (HttpClientRequest $req) use (&$capturedBodies) {
+                $capturedBodies[] = $req->body();
+
+                return Http::response([
+                    'pages' => [
+                        [
+                            'template_id' => 'freeform',
+                            'template_version' => '1.0',
+                            'page_no' => 1,
+                            'page_markdown' => "# PHIẾU ĐIỀU TRA NÔNG HỘ\nĐối tượng: Hộ nông dân\nHọ và tên: Nguyễn Văn D\n**Câu 1. Số cây đang cho quả:** 120 cây",
+                            'fields' => [
+                                ['field_key' => 'p01.noi_dung', 'ocr_text' => "# PHIẾU ĐIỀU TRA NÔNG HỘ\nĐối tượng: Hộ nông dân\nHọ và tên: Nguyễn Văn D\n**Câu 1. Số cây đang cho quả:** 120 cây"],
+                            ],
+                        ],
+                        [
+                            'template_id' => 'freeform',
+                            'template_version' => '1.0',
+                            'page_no' => 2,
+                            'page_markdown' => "**Câu 2. Kênh tiêu thụ chính:**\n- [x] Thương lái\n- [ ] Hợp tác xã\n- [ ] Bán lẻ",
+                            'fields' => [
+                                ['field_key' => 'p02.noi_dung', 'ocr_text' => "**Câu 2. Kênh tiêu thụ chính:**\n- [x] Thương lái\n- [ ] Hợp tác xã\n- [ ] Bán lẻ"],
+                            ],
+                        ],
+                    ],
+                    'usage' => ['calls' => 1, 'images' => 2],
+                ], 200);
+            },
+        ]);
+
+        $pdfFile = UploadedFile::fake()->createWithContent('mau_nong_ho.pdf', "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF");
+
+        $res = $this->actingAs($admin)
+            ->postJson('/labeler/ocr/templates/parse-docx', [
+                'file' => $pdfFile,
+                'model_id' => $llamaModel->id,
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('source_type', 'pdf_ocr')
+            ->assertJsonPath('template.title', 'PHIẾU ĐIỀU TRA NÔNG HỘ')
+            ->assertJsonPath('template.audience', 'Hộ nông dân')
+            ->assertJsonPath('template.pages', 2);
+
+        $this->assertNotEmpty($capturedBodies);
+        $this->assertStringContainsString('freeform', $capturedBodies[0]);
+
+        $fields = collect($res->json('template.fields'));
+        $this->assertTrue($fields->contains(fn ($f) => ($f['page'] ?? 0) === 1 && ($f['label'] ?? '') === 'Họ và tên' && ! empty($f['pii'])));
+        $this->assertTrue($fields->contains(fn ($f) => ($f['page'] ?? 0) === 1 && ($f['question'] ?? '') === 'Câu 1' && ($f['type'] ?? '') === 'number'));
+        $this->assertTrue($fields->contains(fn ($f) => ($f['page'] ?? 0) === 2 && ($f['type'] ?? '') === 'checkbox_group' && count($f['options'] ?? []) === 3));
+
+        // File giả đổi đuôi thành .pdf (không có chữ ký %PDF-) phải bị từ chối 422
+        $fakePdf = UploadedFile::fake()->createWithContent('fake.pdf', 'plain text not a pdf');
+        $this->actingAs($admin)
+            ->postJson('/labeler/ocr/templates/parse-docx', ['file' => $fakePdf])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+    }
+
+    public function test_direct_markdown_upload_creates_structured_form_immediately_while_still_rejecting_txt(): void
+    {
+        Storage::fake('ocr');
+        $manager = $this->createUserWithRole('manager', 'Cán bộ', '3007');
+
+        $md = implode("\n", [
+            '# BIÊN BẢN KIỂM TRA VƯỜN VẢI',
+            'Mã phiếu: BB-09',
+            'Địa điểm: Xã Phì Điền',
+            '**Câu 1. Đánh giá chung:**',
+            '- [x] Đạt chuẩn',
+            '- [ ] Cần bổ sung',
+            '',
+            '| Hạng mục | Kết quả | Ghi chú |',
+            '|---|---|---|',
+            '| Tưới tiêu | Ổn định | Đủ nước |',
+        ]);
+
+        $mdUpload = UploadedFile::fake()->createWithContent('bien_ban_09.md', $md);
+
+        $uploadRes = $this->actingAs($manager)
+            ->postJson('/labeler/ocr/upload', [
+                'files' => [$mdUpload],
+                'template_hint' => 'freeform',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('success', true);
+
+        $formId = (int) $uploadRes->json('forms.0.id');
+        $form = LabelOcrForm::findOrFail($formId);
+
+        $this->assertSame('ready', $form->status);
+        $this->assertSame('BB-09', $form->code);
+        $this->assertSame('Xã Phì Điền', $form->location);
+        $this->assertNotEmpty($form->meta['auto_schema']['fields'] ?? []);
+
+        $wsData = $this->actingAs($manager)
+            ->getJson("/labeler/ocr/forms/{$formId}/data")
+            ->assertOk()
+            ->assertJsonPath('template.is_auto_generated', true);
+
+        $wsFields = collect($wsData->json('fields'));
+        $this->assertTrue($wsFields->contains(fn ($f) => ($f['type'] ?? '') === 'checkbox_group' && ($f['value'] ?? '') === 'dat_chuan'));
+        $this->assertTrue($wsFields->contains(fn ($f) => str_contains((string) ($f['label'] ?? ''), 'Tưới tiêu') && ($f['value'] ?? '') === 'Ổn định'));
+
+        // Ảnh trang trắng nền vẫn trả 200 image/png để trình xem Konva không bị lỗi
+        $this->actingAs($manager)
+            ->get("/labeler/ocr/forms/{$formId}/pages/1/image?variant=aligned")
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/png');
+
+        // Tệp .txt vẫn bị từ chối 422 trên files.0
+        $txtFile = UploadedFile::fake()->createWithContent('note.txt', 'Plain text file');
+        $this->actingAs($manager)
+            ->postJson('/labeler/ocr/upload', [
+                'files' => [$txtFile],
+                'template_hint' => 'freeform',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('files.0');
+    }
 }
