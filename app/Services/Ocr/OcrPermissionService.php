@@ -2,33 +2,11 @@
 
 namespace App\Services\Ocr;
 
-use App\Models\Labeling\Ocr\LabelOcrForm;
-use App\Models\Labeling\Ocr\LabelOcrPiiViewer;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Models\User;
-use Illuminate\Database\Eloquent\Builder;
 
 class OcrPermissionService
 {
-    public function canViewPii(?User $user): bool
-    {
-        if ($user === null) {
-            return false;
-        }
-
-        if ($user->isAdmin()) {
-            return true;
-        }
-
-        if (! $user->isManager()) {
-            return false;
-        }
-
-        return LabelOcrPiiViewer::query()
-            ->where('user_id', $user->id)
-            ->exists();
-    }
-
     public function canManageModels(?User $user): bool
     {
         return $user?->isAdmin() ?? false;
@@ -70,36 +48,5 @@ class OcrPermissionService
         }
 
         return false;
-    }
-
-    /**
-     * Người dùng có được thao tác trên phiếu này không (chặn IDOR với danh sách chứa PII).
-     */
-    public function canAccessForm(?User $user, ?LabelOcrForm $form): bool
-    {
-        if ($form === null) {
-            return true;
-        }
-
-        return ! $this->isRosterTemplate((string) $form->template_id) || $this->canViewPii($user);
-    }
-
-    public function scopeVisibleForms(Builder $query, ?User $user): Builder
-    {
-        if ($this->canViewPii($user)) {
-            return $query;
-        }
-
-        $rosterTemplateIds = LabelOcrTemplate::query()
-            ->where('kind', 'roster')
-            ->pluck('template_id')
-            ->all();
-
-        return $query->where(function (Builder $q) use ($rosterTemplateIds): void {
-            $q->where('template_id', 'not like', 'ds%');
-            if (! empty($rosterTemplateIds)) {
-                $q->whereNotIn('template_id', $rosterTemplateIds);
-            }
-        });
     }
 }

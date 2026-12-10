@@ -5,32 +5,20 @@ namespace App\Http\Controllers\Labeling\Ocr;
 use App\Http\Controllers\Controller;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrPage;
-use App\Services\Ocr\OcrFormStatusService;
-use App\Services\Ocr\OcrPermissionService;
 use App\Services\Ocr\OcrServiceClient;
 use App\Services\Ocr\OcrServiceException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 
 class OcrPageImageController extends Controller
 {
     public function __construct(
-        private readonly OcrPermissionService $permissions,
-        private readonly OcrFormStatusService $statusService,
         private readonly OcrServiceClient $client
     ) {}
 
     public function show(Request $request, LabelOcrForm $form, int $pageNo): Response
     {
-        $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
-
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
-            abort(403, 'Bạn không có quyền xem hình ảnh danh sách chứa thông tin cá nhân.');
-        }
-
         $page = LabelOcrPage::query()
             ->where('form_id', $form->id)
             ->where('page_no', $pageNo)
@@ -46,14 +34,6 @@ class OcrPageImageController extends Controller
 
         $bytes = $disk->get((string) $path);
         $mime = $this->detectMimeType((string) $path);
-
-        if (! $canViewPii && str_starts_with($mime, 'image/')) {
-            $redacted = $this->redactPiiRegionsIfNeeded($bytes, $form, $page, $pageNo);
-            if ($redacted !== null) {
-                $bytes = $redacted;
-                $mime = 'image/png';
-            }
-        }
 
         return response($bytes, 200, [
             'Content-Type' => $mime,
@@ -156,100 +136,5 @@ class OcrPageImageController extends Controller
             'pdf' => 'application/pdf',
             default => 'image/png',
         };
-    }
-
-    private function redactPiiRegionsIfNeeded(string $bytes, LabelOcrForm $form, LabelOcrPage $page, int $pageNo): ?string
-    {
-        $template = $this->statusService->getTemplateForForm($form);
-        $pageBboxes = is_array($page->meta['field_bboxes'] ?? null) ? $page->meta['field_bboxes'] : [];
-
-        $piiDescriptors = [];
-        if ($template !== null && is_array($template->schema)) {
-            foreach (($template->schema['fields'] ?? []) as $field) {
-                if (! is_array($field)) {
-                    continue;
-                }
-                $fid = (string) ($field['id'] ?? '');
-                $isPii = ! empty($field['pii'])
-                    || ($fid !== '' && $this->statusService->isFieldPii($template, $fid, $form->template_id));
-                if (! $isPii) {
-                    continue;
-                }
-
-                $norm = $fid !== '' ? ($pageBboxes[$fid] ?? null) : null;
-                $hasNorm = is_array($norm) && count($norm) === 4 && (float) $norm[2] > 0 && (float) $norm[3] > 0;
-                $onThisPage = (int) ($field['page'] ?? 1) === $pageNo;
-                $hasTplBox = $onThisPage && is_array($field['bbox'] ?? null) && count($field['bbox']) === 4;
-                if ($onThisPage && ! $hasNorm && ! $hasTplBox) {
-                    abort(503, 'Thiếu tọa độ che dữ liệu cá nhân.');
-                }
-                if ($hasNorm || $hasTplBox) {
-                    $piiDescriptors[] = [
-                        'norm' => $hasNorm ? array_map('floatval', array_values($norm)) : null,
-                        'bbox' => $hasTplBox ? array_map('floatval', array_values($field['bbox'])) : null,
-                    ];
-                }
-            }
-        }
-
-        if (empty($piiDescriptors)) {
-            return null;
-        }
-
-        // Fail-closed: nếu trang có trường PII cần che mà GD lỗi hoặc không đọc được ảnh -> chặn phục vụ ảnh gốc
-        if (! function_exists('imagecreatefromstring')) {
-            abort(503, 'Không thể che vùng dữ liệu cá nhân trên hình ảnh.');
-        }
-
-        $img = @imagecreatefromstring($bytes);
-        if ($img === false) {
-            abort(503, 'Không thể che vùng dữ liệu cá nhân trên hình ảnh.');
-        }
-
-        $imgW = max(1, imagesx($img));
-        $imgH = max(1, imagesy($img));
-        $tplSize = $template->schema['page_size_px'] ?? [1654, 2339];
-        $tplW = max(1.0, (float) ($tplSize[0] ?? 1654));
-        $tplH = max(1.0, (float) ($tplSize[1] ?? 2339));
-
-        $boxes = [];
-        foreach ($piiDescriptors as $desc) {
-            if ($desc['norm'] !== null) {
-                $n = $desc['norm'];
-                $boxes[] = [
-                    (int) floor($n[0] * $imgW),
-                    (int) floor($n[1] * $imgH),
-                    (int) ceil($n[2] * $imgW),
-                    (int) ceil($n[3] * $imgH),
-                ];
-            } elseif ($desc['bbox'] !== null) {
-                [$bx, $by, $bw, $bh] = $desc['bbox'];
-                $boxes[] = [
-                    (int) floor(($bx / $tplW) * $imgW),
-                    (int) floor(($by / $tplH) * $imgH),
-                    (int) ceil(($bw / $tplW) * $imgW),
-                    (int) ceil(($bh / $tplH) * $imgH),
-                ];
-            }
-        }
-
-        $maskColor = imagecolorallocate($img, 30, 41, 59);
-        foreach ($boxes as $bbox) {
-            [$x, $y, $w, $h] = $bbox;
-            abort_if($w <= 0 || $h <= 0 || $x < 0 || $y < 0 || $x >= $imgW || $y >= $imgH,
-                503, 'Tọa độ che dữ liệu cá nhân không hợp lệ.');
-            imagefilledrectangle($img, $x, $y, $x + $w, $y + $h, $maskColor);
-        }
-
-        ob_start();
-        imagepng($img);
-        $out = ob_get_clean();
-        imagedestroy($img);
-
-        if (! is_string($out) || $out === '') {
-            abort(503, 'Không thể che vùng dữ liệu cá nhân trên hình ảnh.');
-        }
-
-        return $out;
     }
 }

@@ -7,25 +7,20 @@ use App\Models\Labeling\LabelKnowledgeBase;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Services\Ocr\OcrFormStatusService;
-use App\Services\Ocr\OcrPermissionService;
 use App\Services\Ocr\OcrExportService;
 use App\Services\Ocr\OcrServiceException;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class OcrExportController extends Controller
 {
     public function __construct(
-        private readonly OcrPermissionService $permissions,
         private readonly OcrFormStatusService $statusService
     ) {}
 
     public function index()
     {
-        $canViewPii = $this->permissions->canViewPii(Auth::user());
-
         $allTemplates = LabelOcrTemplate::query()
             ->orderBy('template_id')
             ->orderByDesc('id')
@@ -43,13 +38,7 @@ class OcrExportController extends Controller
 
         $templates = $latestTemplates->values();
 
-        if (! $canViewPii) {
-            $templates = $templates
-                ->reject(fn (LabelOcrTemplate $tpl) => $this->permissions->isRosterTemplate($tpl->template_id, $tpl->kind))
-                ->values();
-        }
-
-        $visibleFormsQuery = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), Auth::user());
+        $visibleFormsQuery = LabelOcrForm::query();
 
         $totalFormsCount = (clone $visibleFormsQuery)->count();
         $eligibleFormsCount = (clone $visibleFormsQuery)
@@ -69,19 +58,6 @@ class OcrExportController extends Controller
             ->latest()
             ->take(3)
             ->get();
-
-        // Bản xem trước không được lộ giá trị trường PII cho người thiếu quyền
-        if (! $canViewPii) {
-            foreach ($previewForms as $pf) {
-                $tpl = $resolveTemplate($pf);
-                foreach ($pf->fields as $f) {
-                    if ($this->statusService->isFieldPii($tpl, (string) $f->field_key, (string) $pf->template_id)) {
-                        $f->value = '[Đã ẩn dữ liệu cá nhân]';
-                        $f->ocr_text = null;
-                    }
-                }
-            }
-        }
 
         $knowledgeBases = LabelKnowledgeBase::query()
             ->where('status', 'active')
@@ -143,8 +119,7 @@ class OcrExportController extends Controller
             'totalFormsCount',
             'eligibleFormsCount',
             'previewForms',
-            'knowledgeBases',
-            'canViewPii'
+            'knowledgeBases'
         ));
     }
 
@@ -171,7 +146,7 @@ class OcrExportController extends Controller
         try {
             return DB::transaction(function () use ($request, $export, $data, $formats, $ids, $knowledge) {
                 $withoutRed = $request->boolean('without_red', true);
-                $baseQuery = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $request->user())
+                $baseQuery = LabelOcrForm::query()
                     ->when($data['template_id'] ?? null, fn ($q, $tid) => $q->where('template_id', $tid));
                 $query = (clone $baseQuery)
                     ->whereIn('status', $withoutRed ? ['approved'] : ['approved', 'needs_review']);
@@ -197,8 +172,8 @@ class OcrExportController extends Controller
 
                     return $this->rejectExport($request, $message);
                 }
-                $pii = $this->permissions->canViewPii($request->user());
-                $records = $forms->map(fn ($f) => $export->capture($f, $pii && (bool) array_diff($formats, ['knowledge','knowledge_files']), $request->boolean('with_marks')));
+                $includePii = (bool) array_diff($formats, ['knowledge', 'knowledge_files']);
+                $records = $forms->map(fn ($f) => $export->capture($f, $includePii, $request->boolean('with_marks')));
                 $files = $export->files($records, $formats);
                 if ($knowledge) {
                     $export->publish($records, $data['knowledge_base_id']);

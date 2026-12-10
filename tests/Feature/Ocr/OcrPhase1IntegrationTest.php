@@ -8,7 +8,6 @@ use App\Models\Labeling\Ocr\LabelOcrField;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrMark;
 use App\Models\Labeling\Ocr\LabelOcrPage;
-use App\Models\Labeling\Ocr\LabelOcrPiiViewer;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Models\User;
 use Database\Seeders\OcrModelSeeder;
@@ -245,7 +244,7 @@ class OcrPhase1IntegrationTest extends TestCase
         $this->assertDatabaseHas('label_ocr_forms', ['id' => $formId, 'status' => 'ready']);
     }
 
-    public function test_pii_image_and_field_masking_enforced_for_non_pii_managers(): void
+    public function test_managers_can_access_pii_fields_unredacted_images_and_roster_forms(): void
     {
         Storage::fake('ocr');
         $this->seedB1Template();
@@ -253,7 +252,7 @@ class OcrPhase1IntegrationTest extends TestCase
         $admin = $this->createUserWithRole('admin', 'Quản trị', '2003');
         $manager = $this->createUserWithRole('manager', 'Cán bộ', '2004');
 
-        // Form B1 có 1 trường PII (c01.ho_ten) và 1 trường thường (c09.tra_loi)
+        // Form B1 có 1 trường họ tên (c01.ho_ten) và 1 trường thường (c09.tra_loi)
         $b1Form = LabelOcrForm::create([
             'template_id' => 'b1',
             'template_version' => '1.0',
@@ -263,7 +262,8 @@ class OcrPhase1IntegrationTest extends TestCase
         ]);
 
         $imgPath = 'aligned/b1_200_p1.png';
-        Storage::disk('ocr')->put($imgPath, $this->samplePngBytes());
+        $samplePng = $this->samplePngBytes();
+        Storage::disk('ocr')->put($imgPath, $samplePng);
         LabelOcrPage::create([
             'form_id' => $b1Form->id,
             'page_no' => 1,
@@ -272,7 +272,7 @@ class OcrPhase1IntegrationTest extends TestCase
             'status' => 'ready',
         ]);
 
-        LabelOcrField::create([
+        $nameField = LabelOcrField::create([
             'form_id' => $b1Form->id,
             'field_key' => 'c01.ho_ten',
             'page_no' => 1,
@@ -290,44 +290,29 @@ class OcrPhase1IntegrationTest extends TestCase
             'status' => 'pending',
         ]);
 
-        // Manager chưa có quyền PII thấy trường PII bị che và ảnh vẫn trả 200
-        $this->actingAs($manager)
+        // Manager xem trực tiếp tên, không che chữ và không bôi đen ảnh
+        $dataRes = $this->actingAs($manager)
             ->getJson("/labeler/ocr/forms/{$b1Form->id}/data")
             ->assertOk()
-            ->assertJsonPath('fields.0.pii', true)
-            ->assertJsonPath('fields.0.pii_masked', true)
-            ->assertJsonPath('fields.0.value', '[Đã ẩn dữ liệu cá nhân]')
-            ->assertJsonPath('fields.0.ocr_text', null)
-            ->assertJsonPath('fields.1.pii_masked', false)
+            ->assertJsonPath('fields.0.value', 'Nguyễn Văn Bí Mật')
+            ->assertJsonPath('fields.0.ocr_text', 'Nguyễn Văn Bí Mật')
             ->assertJsonPath('fields.1.value', 'Mốc trắng đầu cành');
+        $this->assertArrayNotHasKey('pii_masked', $dataRes->json('fields.0'));
+        $this->assertArrayNotHasKey('can_view_pii', $dataRes->json('permissions'));
 
         $imgRes = $this->actingAs($manager)
             ->get("/labeler/ocr/forms/{$b1Form->id}/pages/1/image")
             ->assertOk()
             ->assertHeader('Content-Type', 'image/png');
-        $this->assertNotSame($this->samplePngBytes(), $imgRes->getContent());
+        $this->assertSame($samplePng, $imgRes->getContent());
 
-        // Fail-closed: nếu ảnh trên trang có PII bị hỏng không thể che vùng -> chặn trả ảnh (503)
-        Storage::disk('ocr')->put('aligned/b1_corrupt_p1.png', 'not-a-valid-png');
-        $corruptForm = LabelOcrForm::create([
-            'template_id' => 'b1',
-            'template_version' => '1.0',
-            'code' => 'B1-CORRUPT',
-            'status' => 'ready',
-            'created_by' => $admin->id,
-        ]);
-        LabelOcrPage::create([
-            'form_id' => $corruptForm->id,
-            'page_no' => 1,
-            'original_path' => 'aligned/b1_corrupt_p1.png',
-            'aligned_path' => 'aligned/b1_corrupt_p1.png',
-            'status' => 'ready',
-        ]);
+        // Manager sửa được trực tiếp trường họ tên
         $this->actingAs($manager)
-            ->get("/labeler/ocr/forms/{$corruptForm->id}/pages/1/image")
-            ->assertStatus(503);
+            ->postJson("/labeler/ocr/forms/{$b1Form->id}/fields/{$nameField->id}", ['value' => 'Nguyễn Văn Minh'])
+            ->assertOk()
+            ->assertJsonPath('field.value', 'Nguyễn Văn Minh');
 
-        // Form danh sách DS5 chặn hoàn toàn với manager chưa có quyền PII
+        // Form danh sách DS5 mở bình thường cho manager
         $ds5Form = LabelOcrForm::create([
             'template_id' => 'ds5_b3',
             'template_version' => '1.0',
@@ -335,7 +320,7 @@ class OcrPhase1IntegrationTest extends TestCase
             'status' => 'ready',
             'created_by' => $admin->id,
         ]);
-        Storage::disk('ocr')->put('aligned/ds5_p1.png', $this->samplePngBytes());
+        Storage::disk('ocr')->put('aligned/ds5_p1.png', $samplePng);
         LabelOcrPage::create([
             'form_id' => $ds5Form->id,
             'page_no' => 1,
@@ -344,19 +329,8 @@ class OcrPhase1IntegrationTest extends TestCase
             'status' => 'ready',
         ]);
 
-        $this->actingAs($manager)->getJson("/labeler/ocr/forms/{$ds5Form->id}")->assertForbidden();
-        $this->actingAs($manager)->get("/labeler/ocr/forms/{$ds5Form->id}/pages/1/image")->assertForbidden();
-
-        // Sau khi cấp quyền PII cho manager -> mở được DS5 và xem được tên
-        LabelOcrPiiViewer::create(['user_id' => $manager->id, 'granted_by' => $admin->id]);
-
         $this->actingAs($manager)->get("/labeler/ocr/forms/{$ds5Form->id}")->assertOk();
         $this->actingAs($manager)->get("/labeler/ocr/forms/{$ds5Form->id}/pages/1/image")->assertOk();
-        $this->actingAs($manager)
-            ->getJson("/labeler/ocr/forms/{$b1Form->id}/data")
-            ->assertOk()
-            ->assertJsonPath('fields.0.pii_masked', false)
-            ->assertJsonPath('fields.0.value', 'Nguyễn Văn Bí Mật');
     }
 
     public function test_save_field_normalizes_nfc_records_events_approves_marks_and_assigns(): void
@@ -619,7 +593,7 @@ class OcrPhase1IntegrationTest extends TestCase
             ->assertJsonPath('fields.2.bbox', [120, 460, 800, 44]);
     }
 
-    public function test_user_can_delete_and_bulk_delete_forms_with_pii_enforcement(): void
+    public function test_user_can_delete_and_bulk_delete_forms_including_rosters(): void
     {
         Storage::fake('ocr');
         $this->seedB1Template();
@@ -666,12 +640,6 @@ class OcrPhase1IntegrationTest extends TestCase
             'created_by' => $admin->id,
         ]);
 
-        // Manager không có quyền PII không xóa được DS5
-        $this->actingAs($manager)
-            ->deleteJson("/labeler/ocr/forms/{$ds5->id}")
-            ->assertForbidden();
-        $this->assertDatabaseHas('label_ocr_forms', ['id' => $ds5->id]);
-
         // Xóa đơn lẻ phiếu B1 -> xóa sạch DB và tệp trên disk ocr
         $this->actingAs($manager)
             ->deleteJson("/labeler/ocr/forms/{$b1a->id}")
@@ -684,21 +652,15 @@ class OcrPhase1IntegrationTest extends TestCase
         Storage::disk('ocr')->assertMissing('uploads/del1.png');
         Storage::disk('ocr')->assertMissing('aligned/del1.png');
 
-        // Xóa hàng loạt: chỉ xóa B1-DEL-2, bỏ qua DS5 không có quyền
+        // Xóa hàng loạt: manager xóa được cả B1-DEL-2 lẫn DS5
         $this->actingAs($manager)
             ->postJson('/labeler/ocr/forms/bulk-delete', [
                 'form_ids' => [$b1b->id, $ds5->id],
             ])
             ->assertOk()
-            ->assertJsonPath('deleted_count', 1);
+            ->assertJsonPath('deleted_count', 2);
 
         $this->assertDatabaseMissing('label_ocr_forms', ['id' => $b1b->id]);
-        $this->assertDatabaseHas('label_ocr_forms', ['id' => $ds5->id]);
-
-        // Admin xóa được DS5
-        $this->actingAs($admin)
-            ->deleteJson("/labeler/ocr/forms/{$ds5->id}")
-            ->assertOk();
         $this->assertDatabaseMissing('label_ocr_forms', ['id' => $ds5->id]);
     }
 
@@ -869,17 +831,16 @@ class OcrPhase1IntegrationTest extends TestCase
         Storage::disk('ocr')->assertExists((string) $pages[0]->aligned_path);
         Storage::disk('ocr')->assertExists((string) $pages[1]->aligned_path);
 
-        // Page 2 has no PII -> serves stored compact JPEG directly as image/jpeg
+        // Both page 1 and page 2 serve stored compact JPEG directly as image/jpeg (no PII image redaction)
         $this->actingAs($manager)
             ->get("/labeler/ocr/forms/{$formId}/pages/2/image?variant=aligned")
             ->assertOk()
             ->assertHeader('Content-Type', 'image/jpeg');
 
-        // Page 1 has PII and manager lacks canViewPii -> GD redacts the JPEG and serves PNG
         $this->actingAs($manager)
             ->get("/labeler/ocr/forms/{$formId}/pages/1/image?variant=aligned")
             ->assertOk()
-            ->assertHeader('Content-Type', 'image/png');
+            ->assertHeader('Content-Type', 'image/jpeg');
 
         // Lazy original rendering via /v1/pdf/page works even when original_png_b64 was omitted
         $this->actingAs($manager)
@@ -1215,7 +1176,7 @@ class OcrPhase1IntegrationTest extends TestCase
         $this->assertDatabaseMissing('label_ocr_model_defaults', ['template_id' => 'ks_custom_01']);
     }
 
-    public function test_security_idor_job_delete_pii_marks_markdown_and_export_preview(): void
+    public function test_manager_can_access_custom_roster_jobs_marks_markdown_and_export_preview(): void
     {
         Storage::fake('ocr');
         $this->seedB1Template();
@@ -1251,7 +1212,7 @@ class OcrPhase1IntegrationTest extends TestCase
             'target_ids' => [$rosterPage->id],
             'status' => 'failed',
             'progress' => 15,
-            'error' => 'Lỗi nhạy cảm DS5-SEC-01',
+            'error' => 'Lỗi xử lý DS5-SEC-01',
             'created_by' => $admin->id,
         ]);
 
@@ -1279,33 +1240,33 @@ class OcrPhase1IntegrationTest extends TestCase
 
         Http::fake(['*/v1/health' => Http::response(['ok' => true], 200)]);
 
-        // Non-PII manager cannot view custom roster or delete roster jobs (IDOR blocked)
-        $this->actingAs($manager)->get("/labeler/ocr/forms/{$customRosterForm->id}")->assertForbidden();
-        $this->actingAs($manager)->deleteJson("/labeler/ocr/jobs/{$rosterJob->id}")->assertForbidden();
-        $this->actingAs($manager)->deleteJson("/labeler/ocr/jobs/{$customRosterJob->id}")->assertForbidden();
-        $this->assertDatabaseHas('label_ocr_jobs', ['id' => $rosterJob->id]);
-        $this->assertDatabaseHas('label_ocr_jobs', ['id' => $customRosterJob->id]);
+        // Manager mở được phiếu roster tuỳ biến, xem được lỗi tác vụ và xóa được tác vụ
+        $this->actingAs($manager)->get("/labeler/ocr/forms/{$customRosterForm->id}")->assertOk();
 
-        // Non-PII manager does not see roster job errors in /labeler/ocr or /labeler/ocr/progress
         $this->actingAs($manager)
             ->get('/labeler/ocr')
             ->assertOk()
-            ->assertDontSee('Lỗi nhạy cảm DS5-SEC-01')
-            ->assertDontSee('Lỗi bảng ký nhận tuỳ biến');
+            ->assertSee('Lỗi xử lý DS5-SEC-01')
+            ->assertSee('Lỗi bảng ký nhận tuỳ biến');
 
         $progressRes = $this->actingAs($manager)
             ->getJson('/labeler/ocr/progress')
             ->assertOk();
         $returnedJobIds = collect($progressRes->json('jobs'))->pluck('id')->all();
-        $this->assertNotContains($rosterJob->id, $returnedJobIds);
-        $this->assertNotContains($customRosterJob->id, $returnedJobIds);
+        $this->assertContains($rosterJob->id, $returnedJobIds);
+        $this->assertContains($customRosterJob->id, $returnedJobIds);
 
-        // 2. PII marks (comment, resolve, delete), page markdown, and export preview masking
+        $this->actingAs($manager)->deleteJson("/labeler/ocr/jobs/{$rosterJob->id}")->assertOk();
+        $this->actingAs($manager)->deleteJson("/labeler/ocr/jobs/{$customRosterJob->id}")->assertOk();
+        $this->assertDatabaseMissing('label_ocr_jobs', ['id' => $rosterJob->id]);
+        $this->assertDatabaseMissing('label_ocr_jobs', ['id' => $customRosterJob->id]);
+
+        // 2. Marks trên trường họ tên, page markdown, và export preview không che dữ liệu
         $b1Form = LabelOcrForm::create([
             'template_id' => 'b1',
             'template_version' => '1.0',
             'code' => 'B1-SEC-01',
-            'status' => 'ready',
+            'status' => 'approved',
             'created_by' => $admin->id,
         ]);
         LabelOcrPage::create([
@@ -1314,45 +1275,40 @@ class OcrPhase1IntegrationTest extends TestCase
             'original_path' => 'uploads/b1_sec.png',
             'status' => 'ready',
             'meta' => [
-                'markdown' => 'Họ tên: Nguyễn Văn Bí Mật | Thôn 3',
+                'markdown' => 'Họ tên: Nguyễn Văn Minh | Thôn 3',
             ],
         ]);
-        $piiField = LabelOcrField::create([
+        $nameField = LabelOcrField::create([
             'form_id' => $b1Form->id,
             'field_key' => 'c01.ho_ten',
             'page_no' => 1,
-            'value' => 'Nguyễn Văn Bí Mật',
-            'ocr_text' => 'Nguyễn Văn Bí Mật',
-            'status' => 'pending',
+            'value' => 'Nguyễn Văn Minh',
+            'ocr_text' => 'Nguyễn Văn Minh',
+            'status' => 'approved',
         ]);
-        $piiMark = LabelOcrMark::create([
+        $redMark = LabelOcrMark::create([
             'form_id' => $b1Form->id,
-            'field_id' => $piiField->id,
+            'field_id' => $nameField->id,
             'color' => 'red',
             'created_by' => $admin->id,
         ]);
 
-        $this->actingAs($manager)->postJson("/labeler/ocr/marks/{$piiMark->id}/comments", ['body' => 'Thử'])->assertForbidden();
-        $this->actingAs($manager)->patchJson("/labeler/ocr/marks/{$piiMark->id}/resolve")->assertForbidden();
-        $this->actingAs($manager)->deleteJson("/labeler/ocr/marks/{$piiMark->id}")->assertForbidden();
-        $this->assertDatabaseHas('label_ocr_marks', ['id' => $piiMark->id]);
+        // Manager bình luận được trên dấu ở trường họ tên; nhưng vẫn chỉ Admin được đóng/xóa dấu đỏ
+        $this->actingAs($manager)->postJson("/labeler/ocr/marks/{$redMark->id}/comments", ['body' => 'Đã đối chiếu tên'])->assertCreated();
+        $this->actingAs($manager)->patchJson("/labeler/ocr/marks/{$redMark->id}/resolve")->assertForbidden();
+        $this->actingAs($manager)->deleteJson("/labeler/ocr/marks/{$redMark->id}")->assertForbidden();
 
-        // /data omits page markdown for non-PII manager, returns it for admin
+        // /data trả nguyên page markdown cho cả manager và admin
         $this->actingAs($manager)
             ->getJson("/labeler/ocr/forms/{$b1Form->id}/data")
             ->assertOk()
-            ->assertJsonPath('pages.0.meta.markdown', null);
+            ->assertJsonPath('pages.0.meta.markdown', 'Họ tên: Nguyễn Văn Minh | Thôn 3');
 
-        $this->actingAs($admin)
-            ->getJson("/labeler/ocr/forms/{$b1Form->id}/data")
-            ->assertOk()
-            ->assertJsonPath('pages.0.meta.markdown', 'Họ tên: Nguyễn Văn Bí Mật | Thôn 3');
-
-        // /export masks PII preview field for non-PII manager
+        // /export hiển thị trực tiếp tên trong bản xem trước cho manager
         $this->actingAs($manager)
             ->get('/labeler/ocr/export')
             ->assertOk()
-            ->assertDontSee('Nguyễn Văn Bí Mật');
+            ->assertSee('Nguyễn Văn Minh');
     }
 
     public function test_batch_progress_returns_all_active_jobs_form_snapshots_and_distinguishes_queued_vs_processing(): void
@@ -1471,11 +1427,11 @@ class OcrPhase1IntegrationTest extends TestCase
             $queuedForms[] = $qf;
         }
 
-        // Phiếu danh sách PII không được lộ khi manager truyền trực tiếp form_ids
+        // Phiếu danh sách DS5 hiển thị bình thường với manager
         $rosterForm = LabelOcrForm::create([
             'template_id' => 'ds5_b3',
             'template_version' => '1.0',
-            'code' => 'DS5-HIDDEN',
+            'code' => 'DS5-VISIBLE',
             'status' => 'ready',
             'created_by' => $admin->id,
         ]);
@@ -1511,24 +1467,22 @@ class OcrPhase1IntegrationTest extends TestCase
             ->assertJsonPath('jobs.0.pages_done', 3)
             ->assertJsonPath('jobs.0.total_pages', 7)
             ->assertJsonPath('status_counts.pending', 12)
-            ->assertJsonPath('status_counts.ready', 3)
+            ->assertJsonPath('status_counts.ready', 4)
             ->assertJsonPath('status_counts.error', 1)
-            ->assertJsonPath('status_counts.all', 16)
+            ->assertJsonPath('status_counts.all', 17)
             ->assertJsonPath("forms.{$completedForms[0]->id}.status", 'ready')
             ->assertJsonPath("forms.{$completedForms[0]->id}.status_label", 'Đang đối soát')
             ->assertJsonPath("forms.{$completedForms[0]->id}.pages_count", 2)
             ->assertJsonPath("forms.{$completedForms[0]->id}.fields_count", 1)
             ->assertJsonPath("forms.{$failedForm->id}.status", 'error')
-            ->assertJsonPath("forms.{$failedForm->id}.error", 'Timeout khi gọi OCR');
+            ->assertJsonPath("forms.{$failedForm->id}.error", 'Timeout khi gọi OCR')
+            ->assertJsonPath("forms.{$rosterForm->id}.code", 'DS5-VISIBLE');
 
         $jobsPayload = collect($res->json('jobs'));
         $this->assertCount(16, $jobsPayload);
         $queuedItems = $jobsPayload->where('status', 'queued');
         $this->assertCount(11, $queuedItems);
         $this->assertTrue($queuedItems->every(fn ($j) => $j['progress'] === 0 && $j['stage'] === 'Đang chờ hàng đợi...'));
-
-        // Non-PII manager không nhận được snapshot của phiếu roster dù truyền form_ids trực tiếp
-        $this->assertArrayNotHasKey((string) $rosterForm->id, $res->json('forms') ?? []);
 
         // Kiểm tra SSR /labeler/ocr phân biệt Chờ lượt, Đang OCR 52% (3/7), Lỗi OCR và ẩn phần dư hàng đợi
         $html = (string) $this->actingAs($manager)->get('/labeler/ocr')->assertOk()->getContent();

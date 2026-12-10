@@ -46,20 +46,21 @@ class OcrPhasesIntegrationTest extends TestCase
         }
     }
 
-    public function test_export_filters_pii_snapshots_and_imports_markdown_into_a_new_form(): void
+    public function test_export_includes_all_fields_snapshots_and_imports_markdown_into_a_new_form(): void
     {
         $input = ['scope'=>'single','form_ids'=>[$this->form->id],'formats'=>['md']];
         $md = $this->actingAs($this->manager)->post('/labeler/ocr/export/generate', $input)
-            ->assertOk()->assertSee('ocr-field fruit')->assertDontSee('PII-PRIVATE')->getContent();
+            ->assertOk()->assertSee('ocr-field fruit')->assertSee('PII-PRIVATE')->getContent();
         $snapshot = $this->form->snapshots()->sole();
         $this->assertEquals(1, $snapshot->version);
-        $this->assertCount(1, $snapshot->data['fields']);
+        $this->assertCount(2, $snapshot->data['fields']);
         $this->post('/labeler/ocr/templates/'.$this->template->id.'/import-markdown', [
             'markdown'=>UploadedFile::fake()->createWithContent('phieu.md', $md),
         ])->assertRedirect();
         $imported = LabelOcrForm::latest('id')->firstOrFail();
         $this->assertNotSame($this->form->id, $imported->id);
         $this->assertSame("Vải thiều\nngọt", $imported->fields()->where('field_key','fruit')->sole()->value);
+        $this->assertSame('PII-PRIVATE', $imported->fields()->where('field_key','contact')->sole()->value);
         $this->getJson("/labeler/ocr/forms/{$imported->id}/data")->assertOk()
             ->assertJsonPath('pages.0.aligned_url', route('labeler.ocr.templates.image', [$this->template,1]));
         $this->form->update(['status'=>'ready']);
@@ -86,7 +87,7 @@ class OcrPhasesIntegrationTest extends TestCase
         $this->assertSame(2, $this->form->snapshots()->count());
     }
 
-    public function test_history_cross_review_restore_and_private_events(): void
+    public function test_history_cross_review_restore_and_all_field_events(): void
     {
         config(['services.ocr.cross_review'=>true]);
         $field = $this->form->fields()->where('field_key','fruit')->firstOrFail();
@@ -109,9 +110,9 @@ class OcrPhasesIntegrationTest extends TestCase
         ]);
         $this->actingAs($secondAdmin)->postJson("$base/pages/1/approve")->assertOk();
         $event = $field->events()->firstOrFail();
-        $private = $this->form->fields()->where('field_key','contact')->first()->events()->create(['action'=>'ocr','new_value'=>'PII-PRIVATE']);
-        $this->actingAs($this->manager)->get("$base/history")->assertOk()->assertSee('Mới')->assertDontSee('PII-PRIVATE');
-        $this->postJson("$base/restore", ['event_id'=>$private->id])->assertNotFound();
+        $contactEvent = $this->form->fields()->where('field_key','contact')->first()->events()->create(['action'=>'ocr','new_value'=>'PII-PRIVATE']);
+        $this->actingAs($this->manager)->get("$base/history")->assertOk()->assertSee('Mới')->assertSee('PII-PRIVATE');
+        $this->post("$base/restore", ['event_id'=>$contactEvent->id])->assertRedirect();
         $this->post("$base/restore", ['event_id'=>$event->id])->assertRedirect();
         $this->assertSame('restore', $field->events()->latest('id')->value('action'));
         $this->assertSame('edited', $field->fresh()->status);
@@ -142,11 +143,13 @@ class OcrPhasesIntegrationTest extends TestCase
         $token = $this->actingAs($this->manager)->getJson('/labeler/ocr/collab-token/'.$this->form->id)->assertOk()->json('token');
         [$body,$sig] = explode('.', $token);
         $this->assertSame(hash_hmac('sha256','ocr-ws.'.$body,'ocr-test-internal'), $sig);
+        $claims = json_decode(base64_decode(strtr($body, '-_', '+/')), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertTrue($claims['can_view_pii']);
         auth()->logout();
         $path = "/labeler/ocr/internal/forms/{$this->form->id}/state?user_id={$this->manager->id}&field_id=";
         $this->getJson($path.$field->id)->assertForbidden();
         $headers = ['X-OCR-Token'=>'ocr-test-internal'];
-        $this->getJson($path.$secretField->id, $headers)->assertForbidden();
+        $this->getJson($path.$secretField->id, $headers)->assertOk()->assertJsonPath('pii', false);
         $this->getJson($path.$field->id, $headers)->assertOk()->assertJsonPath('revision',0);
         $data = ['user_id'=>$this->manager->id,'form_id'=>$this->form->id,'field_id'=>$field->id,
             'revision'=>0,'update'=>base64_encode('state'),'value'=>'  Vải  ','delta'=>['ops'=>[['insert'=>'  Vải  ']]]];
@@ -211,23 +214,23 @@ class OcrPhasesIntegrationTest extends TestCase
         ])->assertOk();
         $snapshot = $this->form->snapshots()->sole();
         $field = $this->form->fields()->where('field_key', 'fruit')->sole();
+        $contactField = $this->form->fields()->where('field_key', 'contact')->sole();
         $field->update(['value' => 'Đợt sau', 'reviewed_by' => $this->admin->id, 'reviewed_at' => now()]);
+        $contactField->update(['value' => '0999999999', 'reviewed_by' => $this->admin->id, 'reviewed_at' => now()]);
 
-        $this->actingAs($this->manager)->postJson($url, ['snapshot_id' => $snapshot->id])->assertForbidden();
-        $this->assertSame('Đợt sau', $field->fresh()->value);
-        $this->assertSame('approved', $this->form->fresh()->status);
-        $this->assertDatabaseCount('label_ocr_field_events', 0);
-
-        $this->actingAs($this->admin)->post($url, ['snapshot_id' => $snapshot->id])->assertRedirect();
+        // Manager khôi phục được cả bản chụp chứa trường liên hệ (không còn bị chặn PII)
+        $this->actingAs($this->manager)->post($url, ['snapshot_id' => $snapshot->id])->assertRedirect();
         $field->refresh();
+        $contactField->refresh();
         $this->assertSame("Vải thiều\nngọt", $field->value);
+        $this->assertSame('PII-PRIVATE', $contactField->value);
         $this->assertSame('ready', $this->form->fresh()->status);
         $this->assertSame('edited', $field->status);
         $this->assertNull($field->reviewed_by);
         $this->assertNull($field->reviewed_at);
         $event = $field->events()->sole();
         $this->assertSame('restore', $event->action);
-        $this->assertSame($this->admin->id, $event->user_id);
+        $this->assertSame($this->manager->id, $event->user_id);
         $this->assertSame('Đợt sau', $event->old_value);
         $this->assertSame($field->value, $event->new_value);
     }
@@ -248,8 +251,9 @@ class OcrPhasesIntegrationTest extends TestCase
 
         $payload = ['scope' => 'batch', 'batch_id' => $batch->id, 'formats' => ['json']];
         $this->actingAs($this->manager)->postJson('/labeler/ocr/export/generate', $payload)
-            ->assertOk()->assertJsonPath('id', $this->form->id)->assertJsonCount(1, 'fields')
-            ->assertJsonPath('fields.0.field_key', 'fruit');
+            ->assertOk()->assertJsonPath('id', $this->form->id)->assertJsonCount(2, 'fields')
+            ->assertJsonPath('fields.0.field_key', 'fruit')
+            ->assertJsonPath('fields.1.field_key', 'contact');
         $this->assertSame(0, $flagged->snapshots()->count());
         $this->assertSame(0, $outsider->snapshots()->count());
 
@@ -261,12 +265,12 @@ class OcrPhasesIntegrationTest extends TestCase
             $this->assertTrue($zip->open($path) === true);
             try {
                 $this->assertSame(2, $zip->numFiles);
-                foreach ([[$this->form, 2], [$flagged, 1]] as [$form, $version]) {
+                foreach ([[$this->form, 2, ['fruit', 'contact']], [$flagged, 1, ['fruit']]] as [$form, $version, $expectedKeys]) {
                     $json = $zip->getFromName("phieu-{$form->id}-v{$version}.json");
                     $this->assertNotFalse($json);
                     $record = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
                     $this->assertSame($form->id, $record['id']);
-                    $this->assertSame(['fruit'], array_column($record['fields'], 'field_key'));
+                    $this->assertSame($expectedKeys, array_column($record['fields'], 'field_key'));
                     $this->assertSame($version, $form->snapshots()->latest('version')->firstOrFail()->version);
                 }
             } finally {
@@ -283,7 +287,6 @@ class OcrPhasesIntegrationTest extends TestCase
         return [
             'duplicate key after valid field' => ["<!-- ocr-field fruit -->\n> Lần hai", 422],
             'unknown key after valid field' => ["<!-- ocr-field unknown -->\n> Mới", 422],
-            'private field after valid field' => ["<!-- ocr-field contact -->\n> Liên hệ", 403],
             'different template version' => ['<!-- ocr-template b1 2.0 -->', 422],
         ];
     }
@@ -342,17 +345,17 @@ class OcrPhasesIntegrationTest extends TestCase
             ]);
         }
 
-        // Phiếu danh sách ký nhận (PII roster) bị chặn nhưng manager không có quyền PII không được thấy
+        // Phiếu danh sách ký nhận hiển thị bình thường với manager
         LabelOcrTemplate::create([
             'template_id' => 'roster', 'version' => '1.0', 'kind' => 'roster',
             'title' => 'Danh sách ký nhận', 'pages' => 1, 'schema' => ['fields' => []],
         ]);
         $rosterForm = LabelOcrForm::create([
-            'template_id' => 'roster', 'template_version' => '1.0', 'code' => 'ROSTER-SECRET',
+            'template_id' => 'roster', 'template_version' => '1.0', 'code' => 'ROSTER-LIST',
             'status' => 'ready', 'created_by' => $this->admin->id,
         ]);
         $rosterForm->fields()->create([
-            'field_key' => 'row_01.ho_ten', 'value' => 'PII-ROSTER-NAME', 'page_no' => 1, 'status' => 'edited',
+            'field_key' => 'row_01.ho_ten', 'value' => 'Nguyễn Văn Danh Sách', 'page_no' => 1, 'status' => 'edited',
         ]);
 
         DB::flushQueryLog();
@@ -365,20 +368,18 @@ class OcrPhasesIntegrationTest extends TestCase
             $queries,
             fn (array $q) => str_contains((string) ($q['query'] ?? ''), 'label_ocr_templates')
         );
-        // 1 preload query in OcrExportController + 1 roster-template scope query in OcrPermissionService (O(1), no N+1).
-        $this->assertLessThanOrEqual(2, count($templateQueries), 'Expected constant O(1) queries for label_ocr_templates across 20 blocked forms.');
+        // 1 preload query in OcrExportController (O(1), no N+1).
+        $this->assertLessThanOrEqual(1, count($templateQueries), 'Expected constant O(1) queries for label_ocr_templates across 20 blocked forms.');
 
         $response->assertOk()
-            ->assertViewHas('blockedFormsTotal', 23)
+            ->assertViewHas('blockedFormsTotal', 24)
             ->assertViewHas('blockedForms', fn ($items) => $items->count() === 20)
             ->assertViewHas('formChoices', fn ($choices) => $choices->pluck('id')->contains($redForm->id))
-            ->assertSee('23 phiếu bị chặn khi xuất mặc định')
-            ->assertSee('Đang hiển thị 20/23 phiếu đầu tiên.')
+            ->assertSee('24 phiếu bị chặn khi xuất mặc định')
+            ->assertSee('Đang hiển thị 20/24 phiếu đầu tiên.')
             ->assertSee('B1-RED')
             ->assertSee('còn 1 dấu đỏ chưa xử lý (đã có trong danh sách chọn nếu bỏ chọn “Chỉ lấy phiếu không còn dấu đỏ”)')
-            ->assertDontSee('ROSTER-SECRET')
-            ->assertDontSee('PII-PRIVATE')
-            ->assertDontSee('PII-ROSTER-NAME');
+            ->assertSee('PII-PRIVATE');
     }
 
     public function test_manager_can_only_save_and_reopen_approved_fields_while_admin_can_edit_and_approve(): void

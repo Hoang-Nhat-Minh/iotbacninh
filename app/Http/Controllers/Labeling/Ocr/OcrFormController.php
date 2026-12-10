@@ -37,7 +37,6 @@ class OcrFormController extends Controller
     public function index(Request $request)
     {
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
         $lowConfThreshold = (float) config('services.ocr.low_conf_threshold', 0.8);
 
         $templates = LabelOcrTemplate::query()
@@ -47,13 +46,7 @@ class OcrFormController extends Controller
             ->unique('template_id')
             ->values();
 
-        if (! $canViewPii) {
-            $templates = $templates
-                ->reject(fn (LabelOcrTemplate $tpl) => $this->permissions->isRosterTemplate($tpl->template_id, $tpl->kind))
-                ->values();
-        }
-
-        $baseQuery = $this->buildFilteredFormQuery($request, $user);
+        $baseQuery = $this->buildFilteredFormQuery($request);
         $statusCounts = $this->computeStatusCounts($baseQuery);
 
         $query = (clone $baseQuery)
@@ -81,8 +74,8 @@ class OcrFormController extends Controller
 
         $forms = $query->latest()->paginate(20)->withQueryString();
         $serviceHealthy = $this->client->isHealthy();
-        $activeJobsCount = $this->countVisibleActiveJobs($user, $canViewPii);
-        $progressJobs = $this->fetchProgressJobs($user, $canViewPii, 20);
+        $activeJobsCount = $this->countVisibleActiveJobs();
+        $progressJobs = $this->fetchProgressJobs(20);
         [$recentJobs, $hiddenQueuedCount] = $this->selectSidebarJobs($progressJobs, 6);
         $enabledModels = LabelOcrModel::query()
             ->where('enabled', true)
@@ -115,9 +108,6 @@ class OcrFormController extends Controller
             foreach ($job->target_ids as $pid) {
                 $pg = $pagesWithForms->get((int) $pid);
                 if ($pg?->form !== null) {
-                    if ($this->permissions->isRosterTemplate($pg->form->template_id) && ! $canViewPii) {
-                        continue;
-                    }
                     $jobFormLinks[$job->id] = [
                         'id' => $pg->form->id,
                         'label' => $pg->form->code ?: ($pg->form->meta['source_filename'] ?? ('#OCR-' . $pg->form->id)),
@@ -216,16 +206,12 @@ class OcrFormController extends Controller
         }
 
         $uploadDefaults = $this->modelService->getUploadDefaults($user?->id);
-        if (! $canViewPii && $uploadDefaults['template_id'] !== 'auto' && $this->permissions->isRosterTemplate($uploadDefaults['template_id'])) {
-            $uploadDefaults['template_id'] = 'auto';
-        }
         $isAdmin = $this->permissions->canManageModels($user);
 
         return view('labeling.ocr.index', compact(
             'forms',
             'templates',
             'statusCounts',
-            'canViewPii',
             'serviceHealthy',
             'activeJobsCount',
             'enabledModels',
@@ -279,10 +265,6 @@ class OcrFormController extends Controller
         $templateHint = isset($validated['template_hint']) && $validated['template_hint'] !== '' && $validated['template_hint'] !== 'auto'
             ? (string) $validated['template_hint']
             : null;
-
-        if ($templateHint !== null && $this->permissions->isRosterTemplate($templateHint) && ! $this->permissions->canViewPii($user)) {
-            abort(403, 'Bạn không có quyền tải lên danh sách chứa thông tin cá nhân.');
-        }
 
         $uploadedFiles = $request->file('files');
         $hasNonMarkdownFiles = collect($uploadedFiles)->contains(
@@ -426,9 +408,6 @@ class OcrFormController extends Controller
     public function retry(Request $request, LabelOcrForm $form)
     {
         $user = Auth::user();
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $this->permissions->canViewPii($user)) {
-            abort(403, 'Bạn không có quyền thao tác trên danh sách chứa thông tin cá nhân.');
-        }
 
         if ($this->modelService->resolveDefaultModel($form->template_id, userId: $form->created_by) === null) {
             if ($request->expectsJson()) {
@@ -480,11 +459,6 @@ class OcrFormController extends Controller
 
     public function destroy(Request $request, LabelOcrForm $form)
     {
-        $user = Auth::user();
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $this->permissions->canViewPii($user)) {
-            abort(403, 'Bạn không có quyền xóa danh sách chứa thông tin cá nhân.');
-        }
-
         $label = $form->code ?: ('#OCR-' . $form->id);
         $this->deleteFormWithFiles($form);
 
@@ -507,9 +481,7 @@ class OcrFormController extends Controller
             'form_ids.*' => 'integer',
         ]);
 
-        $user = Auth::user();
-        $forms = $this->permissions
-            ->scopeVisibleForms(LabelOcrForm::query(), $user)
+        $forms = LabelOcrForm::query()
             ->whereIn('id', $validated['form_ids'])
             ->get();
 
@@ -538,13 +510,6 @@ class OcrFormController extends Controller
 
     public function destroyJob(Request $request, LabelOcrJob $job)
     {
-        $user = Auth::user();
-        foreach ($this->resolveJobForms($job) as $relatedForm) {
-            if (! $this->permissions->canAccessForm($user, $relatedForm)) {
-                abort(403, 'Bạn không có quyền xóa tác vụ thuộc danh sách chứa thông tin cá nhân.');
-            }
-        }
-
         $jobId = $job->id;
         $job->delete();
 
@@ -562,11 +527,9 @@ class OcrFormController extends Controller
 
     public function progress(Request $request): JsonResponse
     {
-        $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
         $lowConfThreshold = (float) config('services.ocr.low_conf_threshold', 0.8);
 
-        $jobs = $this->fetchProgressJobs($user, $canViewPii, 25);
+        $jobs = $this->fetchProgressJobs(25);
 
         $pageIds = $jobs
             ->where('scope', 'page')
@@ -595,8 +558,7 @@ class OcrFormController extends Controller
             ->all();
 
         $formsById = ! empty($allFormIds)
-            ? $this->permissions
-                ->scopeVisibleForms(LabelOcrForm::query(), $user)
+            ? LabelOcrForm::query()
                 ->whereIn('id', $allFormIds)
                 ->withCount([
                     'pages',
@@ -622,7 +584,6 @@ class OcrFormController extends Controller
         $formErrorsByFormId = [];
         $serializedJobs = $jobs->map(function (LabelOcrJob $j) use ($pageToFormId, $formsById, $liveMap, &$formErrorsByFormId): array {
             $formSummary = null;
-            $restricted = false;
             if ($j->scope === 'page' && is_array($j->target_ids)) {
                 foreach ($j->target_ids as $pid) {
                     $fid = $pageToFormId->get((int) $pid);
@@ -635,8 +596,6 @@ class OcrFormController extends Controller
                         if ($j->status === 'failed' && ! empty($j->error) && ! isset($formErrorsByFormId[$form->id])) {
                             $formErrorsByFormId[$form->id] = (string) $j->error;
                         }
-                    } else {
-                        $restricted = true;
                     }
                     break;
                 }
@@ -659,9 +618,9 @@ class OcrFormController extends Controller
                 'stage' => $stage,
                 'pages_done' => $isProcessing && is_array($live) ? (int) ($live['pages_done'] ?? 0) : 0,
                 'total_pages' => $isProcessing && is_array($live) ? (int) ($live['total_pages'] ?? 0) : 0,
-                'error' => $restricted ? null : $j->error,
+                'error' => $j->error,
                 'form' => $formSummary,
-                'delete_url' => $restricted ? null : route('labeler.ocr.jobs.destroy', $j->id),
+                'delete_url' => route('labeler.ocr.jobs.destroy', $j->id),
                 'updated_at' => $j->updated_at?->toIso8601String(),
             ];
         })->values();
@@ -677,8 +636,8 @@ class OcrFormController extends Controller
             }
         }
 
-        $activeCount = $this->countVisibleActiveJobs($user, $canViewPii);
-        $statusCounts = $this->computeStatusCounts($this->buildFilteredFormQuery($request, $user));
+        $activeCount = $this->countVisibleActiveJobs();
+        $statusCounts = $this->computeStatusCounts($this->buildFilteredFormQuery($request));
 
         return response()->json([
             'success' => true,
@@ -710,9 +669,6 @@ class OcrFormController extends Controller
                 }
 
                 return redirect()->back()->with('error', 'Mẫu phiếu được chọn không tồn tại.');
-            }
-            if ($this->permissions->isRosterTemplate($tpl->template_id, $tpl->kind) && ! $this->permissions->canViewPii($user)) {
-                abort(403, 'Bạn không có quyền đặt mặc định sang mẫu chứa thông tin cá nhân.');
             }
         }
 
@@ -747,9 +703,9 @@ class OcrFormController extends Controller
         return redirect()->back()->with('success', $msg);
     }
 
-    private function buildFilteredFormQuery(Request $request, ?\App\Models\User $user)
+    private function buildFilteredFormQuery(Request $request)
     {
-        $baseQuery = $this->permissions->scopeVisibleForms(LabelOcrForm::query(), $user);
+        $baseQuery = LabelOcrForm::query();
 
         if ($request->filled('template_id')) {
             $baseQuery->where('template_id', (string) $request->input('template_id'));
@@ -788,18 +744,10 @@ class OcrFormController extends Controller
         ];
     }
 
-    private function countVisibleActiveJobs(?\App\Models\User $user, bool $canViewPii): int
+    private function countVisibleActiveJobs(): int
     {
-        if ($canViewPii) {
-            return LabelOcrJob::query()
-                ->whereIn('status', ['queued', 'processing'])
-                ->count();
-        }
-
         return LabelOcrJob::query()
             ->whereIn('status', ['queued', 'processing'])
-            ->get(['id', 'scope', 'target_ids'])
-            ->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))
             ->count();
     }
 
@@ -808,39 +756,32 @@ class OcrFormController extends Controller
      *
      * @return Collection<int, LabelOcrJob>
      */
-    private function fetchProgressJobs(?\App\Models\User $user, bool $canViewPii, int $finishedLimit = 25): Collection
+    private function fetchProgressJobs(int $finishedLimit = 25): Collection
     {
         $cols = ['id', 'scope', 'target_ids', 'status', 'progress', 'error', 'updated_at'];
 
         $processingJobs = LabelOcrJob::query()
             ->where('status', 'processing')
             ->orderBy('id')
-            ->take($canViewPii ? 20 : 60)
+            ->take(20)
             ->get($cols);
 
         $queuedJobs = LabelOcrJob::query()
             ->where('status', 'queued')
             ->orderBy('id')
-            ->take($canViewPii ? 60 : 120)
+            ->take(60)
             ->get($cols);
 
         $finishedJobs = LabelOcrJob::query()
             ->whereIn('status', ['completed', 'failed'])
             ->orderByDesc('updated_at')
             ->orderByDesc('id')
-            ->take($canViewPii ? $finishedLimit : $finishedLimit * 3)
+            ->take($finishedLimit)
             ->get($cols);
 
-        if (! $canViewPii) {
-            $processingJobs = $processingJobs->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))->values();
-            $queuedJobs = $queuedJobs->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))->values();
-            $finishedJobs = $finishedJobs->filter(fn (LabelOcrJob $j) => $this->isJobVisibleToUser($j, $user))->values();
-        }
-
         return $processingJobs
-            ->take(20)
-            ->concat($queuedJobs->take(60))
-            ->concat($finishedJobs->take($finishedLimit))
+            ->concat($queuedJobs)
+            ->concat($finishedJobs)
             ->unique('id')
             ->values();
     }
@@ -914,43 +855,6 @@ class OcrFormController extends Controller
             'red_marks_count' => (int) ($form->red_marks_count ?? 0),
             'error' => $error,
         ];
-    }
-
-    private function isJobVisibleToUser(LabelOcrJob $job, ?\App\Models\User $user): bool
-    {
-        if ($this->permissions->canViewPii($user)) {
-            return true;
-        }
-
-        foreach ($this->resolveJobForms($job) as $relatedForm) {
-            if (! $this->permissions->canAccessForm($user, $relatedForm)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Tìm các phiếu liên quan tới 1 tác vụ OCR (scope page → trang, field/form → trường).
-     *
-     * @return Collection<int, LabelOcrForm>
-     */
-    private function resolveJobForms(LabelOcrJob $job): Collection
-    {
-        $targets = array_values(array_filter(
-            array_map('intval', is_array($job->target_ids) ? $job->target_ids : []),
-            static fn (int $id) => $id > 0
-        ));
-        if (empty($targets)) {
-            return collect();
-        }
-
-        $formIds = $job->scope === 'page'
-            ? LabelOcrPage::query()->whereIn('id', $targets)->pluck('form_id')
-            : LabelOcrField::query()->whereIn('id', $targets)->pluck('form_id');
-
-        return LabelOcrForm::query()->whereIn('id', $formIds->unique()->all())->get(['id', 'template_id']);
     }
 
     private function deleteFormWithFiles(LabelOcrForm $form): void

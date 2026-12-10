@@ -302,18 +302,19 @@ XML;
         $this->assertNotNull($drugCell);
         $this->assertSame('Emamectin', $drugCell['value']);
 
-        // Manager không có quyền PII: trường Họ và tên bị che trên /data VÀ ảnh trang trả 200 (không bị 503 thiếu tọa độ PII!)
+        // Manager xem đầy đủ trường Họ và tên (không che PII) và ảnh gốc không bị bôi đen
         $mgrData = $this->actingAs($manager)
             ->getJson("/labeler/ocr/forms/{$formId}/data")
             ->assertOk();
         $mgrName = collect($mgrData->json('fields'))->firstWhere('label', 'Họ và tên');
-        $this->assertTrue($mgrName['pii_masked']);
-        $this->assertSame('[Đã ẩn dữ liệu cá nhân]', $mgrName['value']);
+        $this->assertArrayNotHasKey('pii_masked', $mgrName);
+        $this->assertSame('Trần Thị B', $mgrName['value']);
 
-        $this->actingAs($manager)
+        $mgrImgRes = $this->actingAs($manager)
             ->get("/labeler/ocr/forms/{$formId}/pages/1/image?variant=aligned")
             ->assertOk()
             ->assertHeader('Content-Type', 'image/png');
+        $this->assertSame($this->samplePngBytes(), $mgrImgRes->getContent());
 
         // Re-OCR gửi template_id = 'freeform_structured' cùng schema các trường (không đổ toàn trang vào từng ô)
         $this->actingAs($admin)

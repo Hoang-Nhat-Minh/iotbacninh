@@ -27,7 +27,6 @@
         data-apply-result-template="{{ route('labeler.ocr.forms.fields.apply_result', ['form' => $form->id, 'field' => '__FIELD__', 'result' => '__RESULT__']) }}"
         data-csrf="{{ csrf_token() }}"
         data-low-conf-threshold="{{ $lowConfThreshold }}"
-        data-can-view-pii="{{ $canViewPii ? '1' : '0' }}"
         data-can-approve="{{ $canApprove ? '1' : '0' }}"
         data-can-sync="{{ $canSync ? '1' : '0' }}">
 
