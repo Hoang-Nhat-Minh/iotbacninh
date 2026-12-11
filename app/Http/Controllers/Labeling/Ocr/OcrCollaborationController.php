@@ -7,21 +7,19 @@ use App\Models\Labeling\Ocr\LabelOcrField;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\User;
 use App\Services\Ocr\OcrFormStatusService;
-use App\Services\Ocr\OcrPermissionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class OcrCollaborationController extends Controller
 {
-    public function __construct(private readonly OcrPermissionService $permissions, private readonly OcrFormStatusService $status) {}
+    public function __construct(private readonly OcrFormStatusService $status) {}
 
     public function token(Request $request, LabelOcrForm $form)
     {
-        abort_unless($this->permissions->canAccessForm($request->user(), $form), 403);
         $secret = (string) config('services.ocr.token');
         abort_if($secret === '' || ! config('services.ocr.collab_url'), 503);
         $claims = ['user_id'=>$request->user()->id, 'name'=>$request->user()->name, 'form_id'=>$form->id,
-            'can_view_pii'=>$this->permissions->canViewPii($request->user()), 'exp'=>time()+600];
+            'can_view_pii'=>true, 'exp'=>time()+600];
         $body = rtrim(strtr(base64_encode(json_encode($claims, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
         return response()->json(['token'=>$body.'.'.hash_hmac('sha256', 'ocr-ws.'.$body, $secret)])
             ->header('Cache-Control', 'private, no-store');
@@ -34,7 +32,7 @@ class OcrCollaborationController extends Controller
         abort_unless(in_array($request->server('REMOTE_ADDR'), ['127.0.0.1','::1'], true)
             && $secret !== '' && hash_equals($secret, (string) $request->header('X-OCR-Token')), 403);
         $user = User::findOrFail($request->integer('user_id'));
-        abort_unless(! $user->isLocked() && ($user->isAdmin() || $user->isManager()) && $this->permissions->canAccessForm($user, $form), 403);
+        abort_unless(! $user->isLocked() && ($user->isAdmin() || $user->isManager()), 403);
         return $user;
     }
 
@@ -57,9 +55,7 @@ class OcrCollaborationController extends Controller
             return response()->json(['ok'=>true]);
         }
         $field = $form->fields()->findOrFail($request->integer('field_id'));
-        $pii = $this->status->isFieldPii($this->status->getTemplateForForm($form), $field->field_key, $form->template_id);
-        abort_if($pii && ! $this->permissions->canViewPii($user), 403);
-        return response()->json($this->fieldState($form, $field) + ['pii'=>$pii]);
+        return response()->json($this->fieldState($form, $field) + ['pii'=>false]);
     }
 
     public function commit(Request $request)
@@ -73,8 +69,6 @@ class OcrCollaborationController extends Controller
         return DB::transaction(function () use ($form, $data, $user, $raw) {
             $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
             $field = $form->fields()->lockForUpdate()->findOrFail($data['field_id']);
-            abort_if($this->status->isFieldPii($this->status->getTemplateForForm($form), $field->field_key, $form->template_id)
-                && ! $this->permissions->canViewPii($user), 403);
             $state = $this->fieldState($form, $field);
             abort_unless($state['revision'] === (int) $data['revision'], 409);
             $old = $field->value;

@@ -437,16 +437,16 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function getEditableFieldsForRegionSelect() {
         const pageEditable = state.fields.filter(
-            f => f.page_no === state.currentPageNo && f.type !== 'signature' && !f.pii_masked
+            f => f.page_no === state.currentPageNo && f.type !== 'signature'
         );
         const active = state.fields.find(f => f.id === state.activeFieldId);
-        if (active && active.type !== 'signature' && !active.pii_masked && !pageEditable.some(f => f.id === active.id)) {
+        if (active && active.type !== 'signature' && !pageEditable.some(f => f.id === active.id)) {
             return [active, ...pageEditable];
         }
         if (pageEditable.length > 0) {
             return pageEditable;
         }
-        return state.fields.filter(f => f.type !== 'signature' && !f.pii_masked);
+        return state.fields.filter(f => f.type !== 'signature');
     }
 
     function formatRegionFieldLabel(field) {
@@ -552,7 +552,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const editableOptions = getEditableFieldsForRegionSelect();
         const activeEditable = editableOptions.find(f => f.id === state.activeFieldId) || null;
-        const targetField = (matchedField && matchedField.type !== 'signature' && !matchedField.pii_masked)
+        const targetField = (matchedField && matchedField.type !== 'signature')
             ? matchedField
             : (activeEditable || editableOptions[0] || null);
 
@@ -1160,7 +1160,7 @@ document.addEventListener('DOMContentLoaded', function () {
             saveTimers.delete(fieldId);
         }
         const field = state.fields.find(f => f.id === fieldId);
-        if (!field || field.pii_masked) {
+        if (!field) {
             dirtyFields.delete(fieldId);
             failedSaveFields.delete(fieldId);
             updateSavePageButton();
@@ -1323,8 +1323,7 @@ document.addEventListener('DOMContentLoaded', function () {
         rosterInputs.clear();
         const valueOf = f => (rosterInputs.has(f.id) ? rosterInputs.get(f.id).value
             : (liveValues.has(f.id) ? liveValues.get(f.id) : (f.value || '')));
-        // Masked PII ("[Đã ẩn dữ liệu cá nhân]") is not handwriting the reviewer can see or edit.
-        const hasTextIn = f => !f.pii_masked && String(valueOf(f)).trim() !== '';
+        const hasTextIn = f => String(valueOf(f)).trim() !== '';
 
         const rowInfos = rows.map(function (r, idx) {
             const stt = r.stt || (idx + 1);
@@ -1344,7 +1343,6 @@ document.addEventListener('DOMContentLoaded', function () {
         const rowHasText = info => info.textFields.some(f => f && hasTextIn(f));
         const isFilled = rowHasText;
         const isSigned = info => info.signed && isFilled(info);
-        const canEditRow = info => !info.textFields.some(f => f && f.pii_masked);
         const isVisible = info => rosterShowEmptyRows || rosterRevealedRows.has(info.stt)
             || (isFilled(info) && !rosterDeletedRows.has(info.stt));
         const visibleRows = rowInfos.filter(isVisible);
@@ -1370,7 +1368,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const inputHtml = function (f, extraClass, fallback) {
             if (!f) return '<input type="text" class="form-control form-control-sm ' + extraClass + '" value="' + escapeAttr(fallback || '') + '" disabled>';
             return '<input type="text" class="form-control form-control-sm ocr-roster-input ' + extraClass + '" data-field-id="' + f.id + '" value="' +
-                escapeAttr(f.pii_masked ? (f.value || '') : valueOf(f)) + '"' + (f.pii_masked ? ' disabled' : '') + '>';
+                escapeAttr(valueOf(f)) + '">';
         };
         const setSignButton = function (btn, info) {
             const signed = isSigned(info);
@@ -1394,7 +1392,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const [nameField, roleField, phoneField] = info.textFields;
             const code = r.ma_phieu || ('B3-' + String(stt).padStart(2, '0'));
             const linked = state.linkedForms ? state.linkedForms[code] : null;
-            const nameValue = nameField && !nameField.pii_masked ? String(valueOf(nameField)) : '';
+            const nameValue = nameField ? String(valueOf(nameField)) : '';
             const nameMismatch = linked && linked.name && nameValue && linked.name.trim().toLowerCase() !== nameValue.trim().toLowerCase();
             const tr = document.createElement('tr');
             tr.dataset.rosterStt = String(stt);
@@ -1408,9 +1406,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 '<td class="mono">' + (linked ? '<a href="' + escapeAttr(linked.url) + '" class="fw-semibold">' + escapeHtml(code) + '</a>' : escapeHtml(code)) + '</td>' +
                 '<td class="mono text-end">' + unitAmount.toLocaleString('vi-VN') + '</td>' +
                 '<td><button type="button" data-roster-sign="' + escapeAttr(stt) + '"></button></td>' +
-                '<td>' + (canEditRow(info)
-                    ? '<button type="button" class="btn btn-sm btn-link text-danger p-0" data-roster-delete="' + escapeAttr(stt) + '" title="Xóa dòng ' + escapeAttr(stt) + '" aria-label="Xóa dòng ' + escapeAttr(stt) + '"><i class="bi bi-x-lg"></i></button>'
-                    : '') + '</td>';
+                '<td><button type="button" class="btn btn-sm btn-link text-danger p-0" data-roster-delete="' + escapeAttr(stt) + '" title="Xóa dòng ' + escapeAttr(stt) + '" aria-label="Xóa dòng ' + escapeAttr(stt) + '"><i class="bi bi-x-lg"></i></button></td>';
             setSignButton(tr.querySelector('[data-roster-sign]'), info);
             tbody.appendChild(tr);
         });
@@ -1436,8 +1432,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 const label = '<label class="form-label small text-muted mb-1">' + escapeHtml(f.label || f.field_key) + '</label>';
                 if (f.type === 'signature') {
                     col.className = 'col-md-4';
-                    col.innerHTML = label + '<div><button type="button" class="ocr-badge ocr-roster-sign" data-footer-sign="' + f.id + '" title="Bấm để đổi Đã ký / Chưa ký"' +
-                        (f.pii_masked ? ' disabled' : '') + '></button></div>';
+                    col.innerHTML = label + '<div><button type="button" class="ocr-badge ocr-roster-sign" data-footer-sign="' + f.id + '" title="Bấm để đổi Đã ký / Chưa ký"></button></div>';
                 } else {
                     col.className = f.type === 'text_block' ? 'col-12' : 'col-md-4';
                     col.innerHTML = label + inputHtml(f, f.type === 'money' || f.type === 'number' ? 'mono' : '', '');
@@ -1464,11 +1459,11 @@ document.addEventListener('DOMContentLoaded', function () {
             const totalMoney = signedCount * unitAmount;
             const paperMoney = ['tong_so_tien', 'tong_cong']
                 .map(k => fieldByKey.get(k))
-                .filter(f => f && !f.pii_masked)
+                .filter(Boolean)
                 .map(f => parseHandwrittenNumber(valueOf(f)))
                 .find(n => n !== null && n > 0);
             const peopleField = fieldByKey.get('tong_so_nguoi');
-            const paperPeople = peopleField && !peopleField.pii_masked ? parseHandwrittenNumber(valueOf(peopleField)) : null;
+            const paperPeople = peopleField ? parseHandwrittenNumber(valueOf(peopleField)) : null;
             const issues = [];
             if (paperMoney !== undefined && paperMoney !== totalMoney) {
                 issues.push('tổng tiền viết tay là ' + paperMoney.toLocaleString('vi-VN') + ' đ');
@@ -1535,7 +1530,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 const hasData = rowHasText(info) || info.signed;
                 if (hasData && !window.confirm('Xóa dữ liệu dòng ' + info.stt + ' (họ tên, chức vụ, SĐT, ký nhận)?')) return;
                 info.textFields.concat([info.sigField]).forEach(function (f) {
-                    if (!f || f.pii_masked) return;
+                    if (!f) return;
                     const inp = rosterInputs.get(f.id);
                     const hadValue = String(f.value || '') !== '' || Boolean(inp && inp.value !== '');
                     if (inp) inp.value = '';
@@ -1671,15 +1666,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 locked.className = 'ocr-locked-prompt';
                 locked.innerHTML = '<i class="bi bi-lock mt-1"></i><span>' + escapeHtml(field.prompt) + '</span>';
                 card.appendChild(locked);
-            }
-
-            if (field.pii_masked) {
-                const piiBox = document.createElement('div');
-                piiBox.className = 'p-2 px-3 rounded-3 bg-light text-muted small';
-                piiBox.innerHTML = '<i class="bi bi-eye-slash me-1"></i> Thông tin cá nhân đã được che (cần quyền xem PII).';
-                card.appendChild(piiBox);
-                fieldsContainer.appendChild(card);
-                return;
             }
 
             // Vùng nội dung theo kiểu trường
@@ -2492,7 +2478,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             } else if (state.activeFieldId) {
                 const active = state.fields.find(f => f.id === state.activeFieldId);
-                if (active && active.status !== 'approved' && active.type !== 'signature' && !active.pii_masked) {
+                if (active && active.status !== 'approved' && active.type !== 'signature') {
                     await saveFieldNow(active.id, true);
                 } else {
                     setSaveStatus('Đã tự lưu tất cả chỉnh sửa', false);
@@ -2684,7 +2670,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 flushPendingSaves();
             } else if (state.activeFieldId) {
                 const active = state.fields.find(f => f.id === state.activeFieldId);
-                if (active && active.status !== 'approved' && active.type !== 'signature' && !active.pii_masked) {
+                if (active && active.status !== 'approved' && active.type !== 'signature') {
                     saveFieldNow(active.id, true);
                 } else {
                     setSaveStatus('Đã tự lưu tất cả chỉnh sửa', false);

@@ -36,20 +36,11 @@ class OcrMarkController extends Controller
 
         $form = LabelOcrForm::findOrFail($validated['form_id']);
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
-
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
-            abort(403, 'Bạn không có quyền đánh dấu trên danh sách chứa thông tin cá nhân.');
-        }
 
         if (! empty($validated['field_id'])) {
             $field = LabelOcrField::findOrFail($validated['field_id']);
             if ($field->form_id !== $form->id) {
                 abort(422, 'Trường được chọn không thuộc phiếu này.');
-            }
-            $template = $this->statusService->getTemplateForForm($form);
-            if (! $canViewPii && $this->statusService->isFieldPii($template, $field->field_key, $form->template_id)) {
-                abort(403);
             }
         }
 
@@ -96,9 +87,6 @@ class OcrMarkController extends Controller
 
     public function storeComment(Request $request, LabelOcrMark $mark): JsonResponse
     {
-        $form = $mark->form;
-        $this->authorizeMark($mark);
-
         $validated = $request->validate([
             'body' => 'required|string|max:2000',
         ]);
@@ -124,7 +112,6 @@ class OcrMarkController extends Controller
     public function resolve(LabelOcrMark $mark): JsonResponse
     {
         $form = $mark->form;
-        $this->authorizeMark($mark);
         if ($mark->color === 'red' && ! $this->permissions->canApprove(Auth::user())) {
             abort(403, 'Chỉ Quản trị viên (chuyên gia duyệt) mới được đóng hoặc mở lại dấu đỏ cần hỏi lại.');
         }
@@ -144,7 +131,6 @@ class OcrMarkController extends Controller
     public function destroy(LabelOcrMark $mark): JsonResponse
     {
         $form = $mark->form;
-        $this->authorizeMark($mark);
         if ($mark->color === 'red' && ! $this->permissions->canApprove(Auth::user())) {
             abort(403, 'Chỉ Quản trị viên (chuyên gia duyệt) mới được xóa dấu đỏ cần hỏi lại.');
         }
@@ -156,33 +142,5 @@ class OcrMarkController extends Controller
             'success' => true,
             'form_status' => $formStatus,
         ]);
-    }
-
-    /**
-     * Chặn IDOR: không cho người thiếu quyền PII thao tác ghi chú trên danh sách/trường chứa PII.
-     */
-    private function authorizeMark(LabelOcrMark $mark): void
-    {
-        $form = $mark->form;
-        if ($form === null) {
-            return;
-        }
-
-        $user = Auth::user();
-        if ($this->permissions->canViewPii($user)) {
-            return;
-        }
-
-        if ($this->permissions->isRosterTemplate((string) $form->template_id)) {
-            abort(403);
-        }
-
-        if ($mark->field_id !== null) {
-            $field = LabelOcrField::find($mark->field_id);
-            $template = $this->statusService->getTemplateForForm($form);
-            if ($field !== null && $this->statusService->isFieldPii($template, $field->field_key, $form->template_id)) {
-                abort(403);
-            }
-        }
     }
 }

@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Services\Ocr\OcrFormStatusService;
-use App\Services\Ocr\OcrPermissionService;
 use App\Services\Ocr\OcrServiceClient;
 use App\Services\Ocr\OcrServiceException;
 use App\Services\Ocr\OcrTemplateVersionService;
@@ -82,7 +81,7 @@ class OcrTemplateLayoutController extends Controller
         return response()->json(['url'=>route('labeler.ocr.templates.show', ['template'=>$saved, 'page'=>$page])]);
     }
 
-    public function import(Request $request, LabelOcrTemplate $template, OcrFormStatusService $status, OcrPermissionService $permissions)
+    public function import(Request $request, LabelOcrTemplate $template, OcrFormStatusService $status)
     {
         $request->validate(['markdown'=>'required|file|max:2048']);
         $md = str_replace("\r\n", "\n", $request->file('markdown')->get());
@@ -92,11 +91,9 @@ class OcrTemplateLayoutController extends Controller
         }
         preg_match_all('/^<!-- ocr-field ([\w.-]+) -->\n((?:^>[^\n]*(?:\n|$))+)/m', $md, $matches, PREG_SET_ORDER);
         abort_if(empty($matches), 422, 'Thiếu mã trường ocr-field của bản Markdown đã xuất.');
-        return DB::transaction(function () use ($matches, $template, $request, $permissions, $status) {
+        return DB::transaction(function () use ($matches, $template, $request, $status) {
             $form = LabelOcrForm::create(['template_id'=>$template->template_id, 'template_version'=>$template->version,
                 'status'=>'ready', 'created_by'=>$request->user()->id, 'meta'=>['source'=>'markdown']]);
-            abort_unless($permissions->canAccessForm($request->user(), $form), 403);
-            $canViewPii = $permissions->canViewPii($request->user());
             $seen = [];
             for ($i = 1; $i <= $template->pages; $i++) {
                 $form->pages()->create(['page_no'=>$i, 'original_path'=>'', 'status'=>'ready']);
@@ -104,7 +101,6 @@ class OcrTemplateLayoutController extends Controller
             foreach ($matches as [, $key, $block]) {
                 $def = $status->resolveFieldView($template, $key);
                 abort_if(! $def || isset($seen[$key]) || ! in_array($key, $this->fieldKeys($def), true), 422, 'Mã trường lặp hoặc sai mẫu.');
-                abort_if(! $canViewPii && $status->isFieldPii($template, $key), 403);
                 $seen[$key] = true;
                 $value = preg_replace('/^> ?/m', '', rtrim($block, "\n"));
                 abort_if(mb_strlen($value) > 65000, 422, 'Giá trị quá dài.');

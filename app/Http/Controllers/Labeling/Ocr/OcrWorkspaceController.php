@@ -39,13 +39,8 @@ class OcrWorkspaceController extends Controller
     public function show(LabelOcrForm $form)
     {
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
         $canApprove = $this->permissions->canApprove($user);
         $canSync = $this->permissions->canSyncTemplates($user);
-
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
-            abort(403, 'Bạn không có quyền xem danh sách chứa thông tin cá nhân.');
-        }
 
         $models = LabelOcrModel::query()
             ->where('enabled', true)
@@ -64,17 +59,10 @@ class OcrWorkspaceController extends Controller
             ->unique('template_id')
             ->values();
 
-        if (! $canViewPii) {
-            $templates = $templates
-                ->reject(fn (LabelOcrTemplate $t) => $this->permissions->isRosterTemplate($t->template_id, $t->kind))
-                ->values();
-        }
-
         $lowConfThreshold = (float) config('services.ocr.low_conf_threshold', 0.8);
 
         return view('labeling.ocr.workspace', compact(
             'form',
-            'canViewPii',
             'canApprove',
             'canSync',
             'models',
@@ -87,13 +75,7 @@ class OcrWorkspaceController extends Controller
     public function data(LabelOcrForm $form): JsonResponse
     {
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
         $canApprove = $this->permissions->canApprove($user);
-        $canSync = $this->permissions->canSyncTemplates($user);
-
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
-            abort(403, 'Bạn không có quyền truy cập dữ liệu danh sách chứa thông tin cá nhân.');
-        }
 
         $template = $this->statusService->getTemplateForForm($form);
         $pageModels = $form->pages()->orderBy('page_no')->get();
@@ -104,8 +86,7 @@ class OcrWorkspaceController extends Controller
             'status' => $p->status,
             'align_score' => $p->align_score,
             'needs_assignment' => $p->needs_assignment,
-            // Markdown toàn trang chứa cả chữ của trường PII → chỉ trả cho người có quyền xem PII
-            'meta' => $canViewPii ? $p->meta : collect(is_array($p->meta) ? $p->meta : [])->except(['markdown'])->all(),
+            'meta' => $p->meta,
             'aligned_url' => ($form->meta['source'] ?? '') === 'markdown' && $template?->exists ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'aligned']),
             'original_url' => ($form->meta['source'] ?? '') === 'markdown' && $template?->exists ? route('labeler.ocr.templates.image', ['template'=>$template, 'page'=>$p->page_no]) : route('labeler.ocr.forms.pages.image', ['form' => $form->id, 'pageNo' => $p->page_no, 'variant' => 'original']),
         ])->values();
@@ -126,10 +107,9 @@ class OcrWorkspaceController extends Controller
             ->orderBy('page_no')
             ->orderBy('id')
             ->get()
-            ->map(function (LabelOcrField $field) use ($form, $template, $canViewPii, $canApprove, $resultsByField, $pagesByNo): array {
+            ->map(function (LabelOcrField $field) use ($form, $template, $canApprove, $resultsByField, $pagesByNo): array {
                 $def = $this->statusService->resolveFieldView($template, $field->field_key);
                 $isPii = $this->statusService->isFieldPii($template, $field->field_key, $form->template_id);
-                $masked = $isPii && ! $canViewPii;
 
                 $pg = $pagesByNo->get($field->page_no);
                 $pgMeta = is_array($pg?->meta) ? $pg->meta : [];
@@ -146,7 +126,7 @@ class OcrWorkspaceController extends Controller
                     || ! empty($pgMeta['original_png_path'])
                     || (is_string($pg?->original_path) && strtolower(pathinfo($pg->original_path, PATHINFO_EXTENSION)) === 'pdf');
 
-                $fieldResults = $masked ? collect() : ($resultsByField->get($field->id) ?? collect());
+                $fieldResults = $resultsByField->get($field->id) ?? collect();
                 $hasHumanEdit = $field->status === 'approved' || $field->events->isNotEmpty();
                 $latestRes = $hasHumanEdit ? $fieldResults->first() : null;
                 $suggestion = null;
@@ -163,7 +143,7 @@ class OcrWorkspaceController extends Controller
                 }
 
                 $modelResults = [];
-                if (! $masked && $fieldResults->isNotEmpty()) {
+                if ($fieldResults->isNotEmpty()) {
                     $seenModels = [];
                     foreach ($fieldResults as $resItem) {
                         $mKey = (string) ($resItem->job?->model_id ?? ('job:' . $resItem->job_id));
@@ -205,14 +185,13 @@ class OcrWorkspaceController extends Controller
                     'columns' => $def['columns'] ?? null,
                     'rows' => $def['rows'] ?? null,
                     'pii' => $isPii,
-                    'pii_masked' => $masked,
                     'review_blocked' => ! $canApprove
                         || (config('services.ocr.cross_review') && (int) $field->events->whereIn('action', ['edit', 'restore'])->first()?->user_id === Auth::id()),
-                    'value' => $masked ? '[Đã ẩn dữ liệu cá nhân]' : $field->value,
-                    'value_delta' => $masked ? null : $this->sanitizeStoredDelta($field->value_delta, $field->value ?? $field->ocr_text),
-                    'ocr_text' => $masked ? null : $field->ocr_text,
+                    'value' => $field->value,
+                    'value_delta' => $this->sanitizeStoredDelta($field->value_delta, $field->value ?? $field->ocr_text),
+                    'ocr_text' => $field->ocr_text,
                     'ocr_conf' => $field->ocr_conf,
-                    'words' => $masked ? [] : ($field->words ?? []),
+                    'words' => $field->words ?? [],
                     'ink_ratios' => $field->ink_ratios,
                     'status' => $field->status,
                     'ocr_model' => $field->ocrModel?->only(['id', 'name', 'kind', 'provider']),
@@ -224,13 +203,10 @@ class OcrWorkspaceController extends Controller
             })
             ->values();
 
-        $maskedFieldIds = $fields->where('pii_masked', true)->pluck('id')->all();
-
         $marks = $form->marks()
             ->with(['creator:id,name', 'comments.user:id,name'])
             ->latest()
             ->get()
-            ->reject(fn ($m) => ! $canViewPii && in_array($m->field_id, $maskedFieldIds, true))
             ->map(fn ($m) => [
                 'id' => $m->id,
                 'field_id' => $m->field_id,
@@ -306,7 +282,6 @@ class OcrWorkspaceController extends Controller
                 ->get(['id', 'name', 'kind', 'provider'])
                 ->values(),
             'permissions' => [
-                'can_view_pii' => $canViewPii,
                 'can_approve' => $canApprove,
             ],
             'low_conf_threshold' => (float) config('services.ocr.low_conf_threshold', 0.8),
@@ -320,14 +295,7 @@ class OcrWorkspaceController extends Controller
         }
 
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
         $canApprove = $this->permissions->canApprove($user);
-        $canSync = $this->permissions->canSyncTemplates($user);
-        $template = $this->statusService->getTemplateForForm($form);
-
-        if (! $canViewPii && ($this->permissions->isRosterTemplate($form->template_id) || $this->statusService->isFieldPii($template, $field->field_key, $form->template_id))) {
-            abort(403, 'Bạn không có quyền chỉnh sửa trường dữ liệu cá nhân.');
-        }
 
         $rawInput = $request->all();
         if ($request->isJson() && $request->getContent() !== '') {
@@ -442,21 +410,11 @@ class OcrWorkspaceController extends Controller
             abort(403, 'Chỉ người có thẩm quyền (Quản trị viên) mới được duyệt trang OCR.');
         }
 
-        $canViewPii = $this->permissions->canViewPii($user);
-
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
-            abort(403, 'Bạn không có quyền duyệt danh sách chứa thông tin cá nhân.');
-        }
-
-        $template = $this->statusService->getTemplateForForm($form);
         $approvedCount = 0;
-        $formStatus = DB::transaction(function () use ($template, $form, $pageNo, $canViewPii, $user, &$approvedCount) {
+        $formStatus = DB::transaction(function () use ($form, $pageNo, $user, &$approvedCount) {
             $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
             $fields = $form->fields()->where('page_no', $pageNo)->lockForUpdate()->get();
             foreach ($fields as $field) {
-                if (! $canViewPii && $this->statusService->isFieldPii($template, $field->field_key, $form->template_id)) {
-                    continue;
-                }
                 if ($field->status === 'approved') {
                     continue;
                 }
@@ -493,20 +451,11 @@ class OcrWorkspaceController extends Controller
 
     public function assignPage(Request $request, LabelOcrForm $form, int $pageNo): JsonResponse
     {
-        $user = Auth::user();
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $this->permissions->canViewPii($user)) {
-            abort(403, 'Bạn không có quyền thao tác trên danh sách chứa thông tin cá nhân.');
-        }
-
         $validated = $request->validate([
             'template_id' => ['nullable', 'string', 'max:64', 'regex:/^[a-z0-9][a-z0-9_-]*$/i'],
             'target_page_no' => 'required|integer|min:1|max:50',
             'page_id' => 'nullable|integer',
         ]);
-
-        if (! empty($validated['template_id']) && $this->permissions->isRosterTemplate($validated['template_id']) && ! $this->permissions->canViewPii($user)) {
-            abort(403, 'Bạn không có quyền gán sang mẫu chứa thông tin cá nhân.');
-        }
 
         $pageQuery = LabelOcrPage::query()->where('form_id', $form->id);
         if (! empty($validated['page_id'])) {
@@ -546,10 +495,6 @@ class OcrWorkspaceController extends Controller
 
     public function reorderPages(Request $request, LabelOcrForm $form): JsonResponse
     {
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $this->permissions->canViewPii(Auth::user())) {
-            abort(403);
-        }
-
         $validated = $request->validate([
             'page_ids' => 'required|array|min:1',
             'page_ids.*' => 'integer',
@@ -570,11 +515,6 @@ class OcrWorkspaceController extends Controller
     public function reocr(Request $request, LabelOcrForm $form): JsonResponse
     {
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
-
-        if ($this->permissions->isRosterTemplate($form->template_id) && ! $canViewPii) {
-            abort(403, 'Bạn không có quyền thao tác trên danh sách chứa thông tin cá nhân.');
-        }
 
         $validated = $request->validate([
             'model_id' => 'required|integer|exists:label_ocr_models,id',
@@ -654,16 +594,10 @@ class OcrWorkspaceController extends Controller
         }
 
         $targetFields = $fieldsQuery->orderBy('page_no')->orderBy('id')->get()
-            ->reject(function (LabelOcrField $f) use ($template, $form, $canViewPii): bool {
+            ->reject(function (LabelOcrField $f) use ($template): bool {
                 $def = $this->statusService->resolveFieldView($template, $f->field_key);
-                if (($def['type'] ?? null) === 'signature') {
-                    return true;
-                }
-                if (! $canViewPii && $this->statusService->isFieldPii($template, $f->field_key, $form->template_id)) {
-                    return true;
-                }
 
-                return false;
+                return ($def['type'] ?? null) === 'signature';
             })
             ->values();
 
@@ -763,12 +697,6 @@ class OcrWorkspaceController extends Controller
         }
 
         $user = Auth::user();
-        $canViewPii = $this->permissions->canViewPii($user);
-        $template = $this->statusService->getTemplateForForm($form);
-
-        if (! $canViewPii && ($this->permissions->isRosterTemplate($form->template_id) || $this->statusService->isFieldPii($template, $field->field_key, $form->template_id))) {
-            abort(403, 'Bạn không có quyền cập nhật trường dữ liệu cá nhân.');
-        }
 
         $result->loadMissing('job');
         $oldValue = $field->value;
@@ -814,9 +742,6 @@ class OcrWorkspaceController extends Controller
     public function extractFields(Request $request, LabelOcrForm $form): JsonResponse
     {
         $user = Auth::user();
-        if (! $this->permissions->canAccessForm($user, $form)) {
-            abort(403, 'Bạn không có quyền thao tác trên phiếu này.');
-        }
         if ($form->template_id !== 'freeform') {
             return response()->json(['success' => false, 'message' => 'Tính năng tách trường tự động chỉ áp dụng cho phiếu OCR tự do.'], 422);
         }

@@ -5,7 +5,7 @@
 Phân hệ OCR được chia thành 2 thành phần độc lập giao tiếp qua HTTP nội bộ (`127.0.0.1`):
 
 1. **Laravel (`iotbacninh`, nhánh `feature/ocr`)**:
-   - Sở hữu toàn bộ giao diện Blade (`resources/views/labeling/ocr/*`), phân quyền (`auth`, `role:admin,manager`, `label_ocr_pii_viewers`), bảng cơ sở dữ liệu MySQL (`label_ocr_*`), lưu trữ ảnh riêng tư trên disk `ocr` (`storage/app/ocr`), hàng đợi (`database`, queue `ocr`), lịch sử chỉnh sửa, xuất dữ liệu và nạp vào RAG Knowledge Base.
+   - Sở hữu toàn bộ giao diện Blade (`resources/views/labeling/ocr/*`), phân quyền (`auth`, `role:admin,manager`), bảng cơ sở dữ liệu MySQL (`label_ocr_*`), lưu trữ ảnh riêng tư trên disk `ocr` (`storage/app/ocr`), hàng đợi (`database`, queue `ocr`), lịch sử chỉnh sửa, xuất dữ liệu và nạp vào RAG Knowledge Base.
    - Giao tiếp tới dịch vụ Python duy nhất qua `App\Services\Ocr\OcrServiceClient` (header `X-OCR-Token`).
 2. **Python `ocr_service` (repo riêng độc lập)**:
    - Chạy HTTP server nội bộ tại `127.0.0.1:9060`, xác thực header `X-OCR-Token`.

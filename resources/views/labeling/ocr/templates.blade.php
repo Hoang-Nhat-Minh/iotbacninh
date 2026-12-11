@@ -244,7 +244,7 @@
                                 <label class="form-label" for="ocr-tpl-kind">Nhóm phiếu <span class="text-danger">*</span></label>
                                 <select id="ocr-tpl-kind" name="kind" class="form-select" required>
                                     <option value="questionnaire">Phiếu hỏi</option>
-                                    <option value="roster">Danh sách ký nhận (PII)</option>
+                                    <option value="roster">Danh sách ký nhận</option>
                                     <option value="freeform">OCR tự do</option>
                                 </select>
                             </div>
@@ -287,7 +287,7 @@
                                         <th style="width: 145px;">Kiểu trường</th>
                                         <th style="width: 185px;">Lựa chọn (dấu phẩy)</th>
                                         <th class="text-center" style="width: 65px;" title="Ghi nguyên văn">Ng.văn</th>
-                                        <th class="text-center" style="width: 45px;" title="Dữ liệu cá nhân">PII</th>
+                                        <th class="text-center" style="width: 45px;" title="Dữ liệu cá nhân (loại khỏi Kho tri thức RAG)">PII</th>
                                         <th style="width: 95px;"></th>
                                     </tr>
                                 </thead>

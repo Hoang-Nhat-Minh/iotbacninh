@@ -5,7 +5,6 @@ namespace Tests\Feature\Ocr;
 use App\Models\Account\Role;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Models\Labeling\Ocr\LabelOcrModel;
-use App\Models\Labeling\Ocr\LabelOcrPiiViewer;
 use App\Models\Labeling\Ocr\LabelOcrTemplate;
 use App\Models\User;
 use App\Support\UnicodeNormalizer;
@@ -15,6 +14,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class OcrPhase0IntegrationTest extends TestCase
@@ -243,11 +243,13 @@ class OcrPhase0IntegrationTest extends TestCase
         $this->assertArrayNotHasKey('secret', $fresh->toArray());
     }
 
-    public function test_roster_forms_require_pii_viewer_permission_for_managers(): void
+    public function test_managers_can_view_roster_forms_without_pii_permission(): void
     {
         Http::fake([
             '*/v1/health' => Http::response(['ok' => true], 200),
         ]);
+
+        $this->assertFalse(Schema::hasTable('label_ocr_pii_viewers'));
 
         $admin = $this->createUserWithRole('admin', 'Quản trị viên', '1006');
         $manager = $this->createUserWithRole('manager', 'Cán bộ quản lý', '1007');
@@ -284,16 +286,6 @@ class OcrPhase0IntegrationTest extends TestCase
             'code' => 'DS5-001',
             'status' => 'ready',
             'created_by' => $admin->id,
-        ]);
-
-        $this->actingAs($manager)->get('/labeler/ocr')
-            ->assertOk()
-            ->assertSee('B2-001')
-            ->assertDontSee('DS5-001');
-
-        LabelOcrPiiViewer::create([
-            'user_id' => $manager->id,
-            'granted_by' => $admin->id,
         ]);
 
         $this->actingAs($manager)->get('/labeler/ocr')

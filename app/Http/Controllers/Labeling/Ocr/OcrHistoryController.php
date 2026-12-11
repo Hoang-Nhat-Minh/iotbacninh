@@ -3,35 +3,26 @@
 namespace App\Http\Controllers\Labeling\Ocr;
 
 use App\Http\Controllers\Controller;
-use App\Models\Labeling\Ocr\LabelOcrField;
 use App\Models\Labeling\Ocr\LabelOcrFieldEvent;
 use App\Models\Labeling\Ocr\LabelOcrForm;
 use App\Services\Ocr\OcrFormStatusService;
-use App\Services\Ocr\OcrPermissionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class OcrHistoryController extends Controller
 {
     public function __construct(
-        private readonly OcrPermissionService $permissions,
         private readonly OcrFormStatusService $status
     ) {}
 
-    private function visibleFields(Request $request, LabelOcrForm $form)
+    private function visibleFields(LabelOcrForm $form)
     {
-        abort_unless($this->permissions->canAccessForm($request->user(), $form), 403);
-        $template = $this->status->getTemplateForForm($form);
-        $pii = $this->permissions->canViewPii($request->user());
-
-        return $form->fields()->orderBy('page_no')->orderBy('id')->get()
-            ->filter(fn ($field) => $pii || ! $this->status->isFieldPii($template, $field->field_key, $form->template_id))
-            ->keyBy('id');
+        return $form->fields()->orderBy('page_no')->orderBy('id')->get()->keyBy('id');
     }
 
     public function index(Request $request, LabelOcrForm $form)
     {
-        $fields = $this->visibleFields($request, $form);
+        $fields = $this->visibleFields($form);
         $events = LabelOcrFieldEvent::whereIn('field_id', $fields->keys())->with('user:id,name')
             ->when($request->integer('field'), fn ($q, $id) => $q->where('field_id', $id))
             ->when($request->integer('user'), fn ($q, $id) => $q->where('user_id', $id))
@@ -52,7 +43,7 @@ class OcrHistoryController extends Controller
 
         DB::transaction(function () use ($request, $form, $data) {
             $form = LabelOcrForm::lockForUpdate()->findOrFail($form->id);
-            $visible = $this->visibleFields($request, $form);
+            $visible = $this->visibleFields($form);
             if (isset($data['event_id'])) {
                 $event = LabelOcrFieldEvent::whereIn('field_id', $visible->keys())->findOrFail($data['event_id']);
                 $values = [['id' => $event->field_id, 'value' => $event->new_value]];

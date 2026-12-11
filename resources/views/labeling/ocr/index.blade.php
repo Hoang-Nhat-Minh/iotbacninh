@@ -20,7 +20,7 @@
                     Phiếu Khảo Sát (OCR)
                 </h4>
                 <p class="page-subtitle">
-                    Đợt điều tra / <strong>Bắc Ninh · Phiếu B1–B4{{ $canViewPii ? ' & DS5/DS6' : '' }}</strong>
+                    Đợt điều tra / <strong>Bắc Ninh · Phiếu B1–B4 &amp; DS5/DS6</strong>
                 </p>
             </div>
 
