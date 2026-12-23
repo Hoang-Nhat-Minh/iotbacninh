@@ -161,7 +161,7 @@
 
                     <div class="d-flex align-items-center gap-2 flex-wrap">
                         <label class="d-flex align-items-center gap-1 small mb-0">
-                            <input type="checkbox" class="form-check-input mt-0" id="ocr-toggle-boxes" checked>
+                            <input type="checkbox" class="form-check-input mt-0" id="ocr-toggle-boxes" autocomplete="off" checked>
                             <span>Khung OCR</span>
                         </label>
                         <select id="ocr-variant-select" class="form-select form-select-sm" style="width: auto; min-height: 32px;">
