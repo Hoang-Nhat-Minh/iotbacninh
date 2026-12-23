@@ -425,7 +425,18 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         if (!best) return;
         focusFieldCard(best.fieldId, true);
-        if (best.wordIdx !== undefined) selectWordsInQuill(best.fieldId, [best.wordIdx]);
+        if (best.wordIdx !== undefined) {
+            // A doubtful (orange) word is picked alone, to correct it.
+            selectWordsInQuill(best.fieldId, [best.wordIdx]);
+            return;
+        }
+        // Elsewhere on an answer, or on the current highlight, the line of text under the pointer is selected.
+        const field = state.fields.find(f => f.id === best.fieldId);
+        const onLine = (field?.words || []).map(function (w, i) {
+            const wb = resolveWordBoxPx(w, field);
+            return wb && pt.y >= wb[1] && pt.y <= wb[1] + wb[3] ? i : null;
+        }).filter(i => i !== null);
+        if (onLine.length) selectWordsInQuill(best.fieldId, onLine);
     }
 
     function boxesIntersect(a, b) {
@@ -673,6 +684,11 @@ document.addEventListener('DOMContentLoaded', function () {
             const hasActiveWordBox = isActive && state.textSelection &&
                 [...state.activeWordIndices].some(i => resolveWordBoxPx(words[i], f));
             const fieldBox = hasActiveWordBox ? null : resolveFieldBoxPx(f);
+            const hiddenFieldBox = hasActiveWordBox ? resolveFieldBoxPx(f) : null;
+            if (hiddenFieldBox) {
+                // Still clickable while a selection is shown, so another line can be picked.
+                hitTargets.push({ box: hiddenFieldBox, fieldId: f.id });
+            }
             const drawn = new Set();
             if (fieldBox) {
                 const fieldRect = new Konva.Rect({
@@ -691,12 +707,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 overlayGroup.add(fieldRect);
             }
 
+            const activeBoxes = [];
             words.forEach(function (w, wIdx) {
                 const wb = resolveWordBoxPx(w, f);
                 if (!wb) return;
                 const isLow = w.conf !== null && w.conf !== undefined && w.conf < lowConfThreshold;
                 const isWordActive = isActive && state.activeWordIndices.has(wIdx);
                 if (!isLow && !isWordActive) return;
+                if (isWordActive) {
+                    // Drawn below as one box per line of the selection.
+                    activeBoxes.push(wb);
+                    hitTargets.push({ box: wb, fieldId: f.id });
+                    return;
+                }
 
                 const boxKey = wb.join(',') + '/' + isWordActive;
                 if (drawn.has(boxKey)) return;
@@ -714,6 +737,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
                 hitTargets.push({ box: wb, fieldId: f.id, wordIdx: wIdx });
                 overlayGroup.add(wRect);
+            });
+            groupBoxesByLine(activeBoxes).forEach(function (lb) {
+                overlayGroup.add(new Konva.Rect({
+                    x: lb[0],
+                    y: lb[1],
+                    width: lb[2],
+                    height: lb[3],
+                    fill: 'rgba(79, 70, 229, 0.22)',
+                    stroke: '#4f46e5',
+                    strokeWidth: 2.5,
+                    cornerRadius: 3,
+                    listening: false
+                }));
             });
         }
 
@@ -813,6 +849,26 @@ document.addEventListener('DOMContentLoaded', function () {
         const y = Math.min(...boxes.map(b => b[1]));
         return [x, y, Math.max(...boxes.map(b => b[0] + b[2])) - x,
             Math.max(...boxes.map(b => b[1] + b[3])) - y];
+    }
+
+    function sameLine(a, b) {
+        const overlap = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+        return overlap > 0.5 * Math.min(a[3], b[3]);
+    }
+
+    // One box per visual line: a selected phrase reads as a single highlight on each line it spans.
+    function groupBoxesByLine(boxes) {
+        const lines = [];
+        boxes.slice().sort((a, b) => (a[1] + a[3] / 2) - (b[1] + b[3] / 2)).forEach(function (b) {
+            const line = lines.find(l => sameLine(l, b));
+            if (line) {
+                const u = unionBoxes([line, b]);
+                line.splice(0, 4, ...u);
+            } else {
+                lines.push(b.slice());
+            }
+        });
+        return lines;
     }
 
     function focusKonvaOnField(field, indices = [], textSelection = false) {
