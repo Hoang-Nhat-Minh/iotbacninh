@@ -262,9 +262,20 @@ document.addEventListener('DOMContentLoaded', function () {
         return inv.point(stagePt);
     }
 
+    // Zooming out stops at 25%, or lower when a large page would not fit whole at 25%
+    // (phone-scanned PDFs can declare pages several times the size of A4).
+    function minZoom() {
+        if (!stage) return 0.25;
+        const isRotated = state.rotation % 180 !== 0;
+        const effW = isRotated ? state.imgH : state.imgW;
+        const effH = isRotated ? state.imgW : state.imgH;
+        const fit = Math.min((stage.width() - 32) / effW, (stage.height() - 32) / effH);
+        return Math.max(0.02, Math.min(0.25, fit));
+    }
+
     function applyZoomAndCenterOn(tplX, tplY, targetScale) {
         if (!stage || !contentGroup) return;
-        const clamped = Math.max(0.25, Math.min(3.0, targetScale));
+        const clamped = Math.max(minZoom(), Math.min(3.0, targetScale));
         state.scale = clamped;
         const theta = (state.rotation * Math.PI) / 180;
         const dx = tplX - state.imgW / 2;
@@ -289,7 +300,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const effW = isRotated ? state.imgH : state.imgW;
         const effH = isRotated ? state.imgW : state.imgH;
         const scaleW = (stage.width() - 28) / effW;
-        const targetScale = Math.max(0.35, Math.min(1.2, scaleW));
+        const targetScale = Math.max(Math.min(0.35, scaleW), Math.min(1.2, scaleW));
         state.scale = targetScale;
         contentGroup.offset({ x: state.imgW / 2, y: state.imgH / 2 });
         contentGroup.rotation(state.rotation);
@@ -309,7 +320,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const effH = isRotated ? state.imgW : state.imgH;
         const scaleX = (stage.width() - 32) / effW;
         const scaleY = (stage.height() - 32) / effH;
-        const fitScale = Math.max(0.25, Math.min(1.5, Math.min(scaleX, scaleY)));
+        const fitScale = Math.max(minZoom(), Math.min(1.5, Math.min(scaleX, scaleY)));
         applyZoomAndCenterOn(state.imgW / 2, state.imgH / 2, fitScale);
     }
 
@@ -320,7 +331,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!pointer) return;
             const tplPt = screenToTemplate(pointer);
             const factor = e.evt.deltaY > 0 ? 0.9 : 1.1;
-            const nextScale = Math.max(0.25, Math.min(3.0, state.scale * factor));
+            const nextScale = Math.max(minZoom(), Math.min(3.0, state.scale * factor));
             const theta = (state.rotation * Math.PI) / 180;
             const dx = tplPt.x - state.imgW / 2;
             const dy = tplPt.y - state.imgH / 2;
@@ -2306,6 +2317,7 @@ document.addEventListener('DOMContentLoaded', function () {
         marqueeBtn.classList.toggle('btn-outline-secondary', !state.marqueeMode);
         if (stage) stage.container().style.cursor = state.marqueeMode ? 'crosshair' : 'grab';
     });
+    if (toggleBoxesEl) state.showBoxes = toggleBoxesEl.checked;
     toggleBoxesEl?.addEventListener('change', function () {
         state.showBoxes = toggleBoxesEl.checked;
         renderKonvaOverlays();
