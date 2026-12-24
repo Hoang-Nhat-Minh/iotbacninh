@@ -14,7 +14,8 @@ class OcrRecomputeBoxesCommand extends Command
      */
     protected $signature = 'ocr:recompute-boxes
         {--form=* : Chỉ chạy cho các phiếu có ID này (mặc định: mọi phiếu)}
-        {--dry-run : Chỉ đếm, không lưu gì}';
+        {--dry-run : Chỉ đếm, không lưu gì}
+        {--update-text : Trường chưa ai sửa/duyệt mà chữ chia lại khác chữ đã lưu thì thay cả chữ}';
 
     /**
      * @var string
@@ -24,6 +25,7 @@ class OcrRecomputeBoxesCommand extends Command
     public function handle(OcrBoxRecomputeService $recompute): int
     {
         $dryRun = (bool) $this->option('dry-run');
+        $updateText = (bool) $this->option('update-text');
 
         try {
             if (! $recompute->serviceSupportsReuse()) {
@@ -43,14 +45,14 @@ class OcrRecomputeBoxesCommand extends Command
             $query->whereIn('id', $formIds);
         }
 
-        $totals = ['ok' => 0, 'no_raw' => 0, 'skipped' => 0, 'error' => 0, 'updated' => 0, 'text_changed' => 0];
+        $totals = ['ok' => 0, 'no_raw' => 0, 'skipped' => 0, 'error' => 0, 'updated' => 0, 'text_updated' => 0, 'text_changed' => 0];
         $missing = [];
 
         foreach ($query->lazy(50) as $form) {
             foreach ($form->pages->sortBy('page_no') as $page) {
                 $label = "Phiếu #{$form->id} trang {$page->page_no}";
                 try {
-                    $stats = $recompute->recomputePage($form, $page, $dryRun);
+                    $stats = $recompute->recomputePage($form, $page, $dryRun, $updateText);
                 } catch (OcrServiceException $e) {
                     if (($e->details['abort'] ?? false) === true) {
                         $this->error("{$label}: {$e->getMessage()}");
@@ -66,11 +68,14 @@ class OcrRecomputeBoxesCommand extends Command
                 $totals[$stats['status']] = ($totals[$stats['status']] ?? 0) + 1;
                 $totals['updated'] += $stats['updated'];
                 $totals['text_changed'] += $stats['text_changed'];
+                $totals['text_updated'] += $stats['text_updated'];
 
                 if ($stats['status'] === 'ok') {
-                    $note = $stats['text_changed'] > 0
-                        ? ", {$stats['text_changed']} trường có chữ khác lần OCR đó nên giữ khung cũ"
-                        : '';
+                    $note = $stats['text_updated'] > 0 ? ", thay chữ {$stats['text_updated']} trường chưa ai sửa" : '';
+                    if ($stats['text_changed'] > 0) {
+                        $note .= ", {$stats['text_changed']} trường có chữ khác lần OCR đó nên giữ nguyên"
+                            . ($updateText ? ' (đã có người sửa/duyệt)' : ' (thêm --update-text để thay chữ trường chưa ai sửa)');
+                    }
                     $this->line("{$label}: cập nhật khung {$stats['updated']} trường{$note}.");
                 } elseif ($stats['status'] === 'no_raw') {
                     $missing[] = $label;
@@ -83,9 +88,10 @@ class OcrRecomputeBoxesCommand extends Command
 
         $this->newLine();
         $this->info(($dryRun ? '[Chạy thử, chưa lưu] ' : '') . sprintf(
-            'Xong: %d trang dựng lại được (%d trường đổi khung), %d trang không còn dữ liệu thô, %d trang bỏ qua, %d trang lỗi.',
+            'Xong: %d trang dựng lại được (%d trường đổi khung, %d trường thay chữ), %d trang không còn dữ liệu thô, %d trang bỏ qua, %d trang lỗi.',
             $totals['ok'],
             $totals['updated'],
+            $totals['text_updated'],
             $totals['no_raw'],
             $totals['skipped'],
             $totals['error']
