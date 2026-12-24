@@ -125,6 +125,29 @@ class OcrRecomputeBoxesTest extends TestCase
         });
     }
 
+    public function test_update_text_rewrites_only_fields_nobody_has_touched(): void
+    {
+        $this->fields['c01.chuc_vu']->update(['status' => 'approved']);
+        $this->fakeService([
+            'raw_key' => str_repeat('a', 64),
+            'results' => [
+                ['field_key' => 'c01.chuc_vu', 'text' => 'trưởng phòng', 'words' => [$this->word('trưởng', 0.66)]],
+                ['field_key' => 'c05.tra_loi', 'text' => 'Vải thiều Lục Ngạn', 'words' => [$this->word('Vải', 0.3)]],
+            ],
+        ]);
+
+        $this->artisan('ocr:recompute-boxes', ['--update-text' => true])->assertExitCode(0);
+
+        $c05 = $this->fields['c05.tra_loi']->fresh();
+        $this->assertSame('Vải thiều Lục Ngạn', $c05->value);
+        $this->assertSame(0.3, $c05->words[0]['bbox_norm'][0]);
+        $this->assertTrue($c05->events()->where('action', 'ocr')->where('new_value', 'Vải thiều Lục Ngạn')->exists());
+
+        $chucVu = $this->fields['c01.chuc_vu']->fresh();
+        $this->assertSame('lãnh đạo', $chucVu->value);
+        $this->assertSame(0.559, $chucVu->words[0]['bbox_norm'][0]);
+    }
+
     public function test_dry_run_saves_nothing(): void
     {
         $this->fakeService([
