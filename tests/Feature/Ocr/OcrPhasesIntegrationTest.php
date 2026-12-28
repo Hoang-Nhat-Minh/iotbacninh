@@ -609,4 +609,93 @@ class OcrPhasesIntegrationTest extends TestCase
             ->post('/labeler/ocr/export/generate', array_merge($payload, ['without_red' => '0']))
             ->assertOk();
     }
+
+    public function test_word_draft_exports_unapproved_forms_with_review_states_and_writes_nothing(): void
+    {
+        $fruit = $this->form->fields()->where('field_key', 'fruit')->firstOrFail();
+        $contact = $this->form->fields()->where('field_key', 'contact')->firstOrFail();
+        $contact->update(['status' => 'edited']);
+        $this->form->fields()->create(['field_key' => 'extra', 'value' => null, 'page_no' => 1, 'status' => 'approved']);
+        $red = $this->form->marks()->create(['field_id' => $fruit->id, 'color' => 'red', 'created_by' => $this->manager->id]);
+        $red->comments()->create(['user_id' => $this->manager->id, 'body' => 'Đọc là "vải thiều" hay "vải tu hú"?']);
+        $red->comments()->create(['user_id' => $this->admin->id, 'body' => 'Để hỏi lại bác Nam']);
+        $this->form->marks()->create(['field_id' => $contact->id, 'color' => 'orange', 'created_by' => $this->manager->id]);
+        $this->form->marks()->create(['field_id' => $contact->id, 'color' => 'red', 'created_by' => $this->manager->id, 'resolved_at' => now()]);
+        $this->form->marks()->create(['color' => 'red', 'created_by' => $this->admin->id]);
+        $this->form->update(['status' => 'needs_review']);
+
+        $sent = [];
+        Http::fake(['*/export/docx-draft' => function ($request) use (&$sent) {
+            $sent[] = $request->data();
+
+            return Http::response('DOCX');
+        }]);
+        $payload = ['scope' => 'single', 'form_ids' => [$this->form->id], 'formats' => ['docx'], 'draft' => '1'];
+        $this->actingAs($this->manager)->post('/labeler/ocr/export/generate', $payload)
+            ->assertOk()
+            ->assertHeader('Content-Disposition', 'attachment; filename="phieu-' . $this->form->id . '-nhap.docx"');
+
+        $form = $sent[0]['forms'][0];
+        $fields = collect($form['fields'])->keyBy('field_key');
+        $this->assertSame('expert', $fields['fruit']['review']); // đã duyệt nhưng còn thắc mắc vẫn bôi vàng
+        $this->assertSame('question', $fields['contact']['review']);
+        $this->assertNull($fields['extra']['review']);
+        $this->assertSame([], $fields['contact']['notes']); // dấu cam không ghi chú: chỉ bôi màu
+        $this->assertCount(1, $fields['fruit']['notes']);
+        $this->assertSame('manager', $fields['fruit']['notes'][0]['author']);
+        $this->assertStringContainsString('vải tu hú', $fields['fruit']['notes'][0]['text']);
+        $this->assertStringContainsString('admin (', $fields['fruit']['notes'][0]['text']);
+        $this->assertCount(1, $form['notes']);
+        $this->assertStringContainsString('Chưa ghi nội dung thắc mắc', $form['notes'][0]['text']);
+
+        $this->assertSame(0, $this->form->snapshots()->count());
+        $this->assertSame('needs_review', $this->form->fresh()->status);
+        $this->assertSame('edited', $contact->fresh()->status);
+
+        // Xuất chính thức vẫn chặn đúng phiếu này.
+        $this->postJson('/labeler/ocr/export/generate', array_merge($payload, ['draft' => '0', 'without_red' => '0']))
+            ->assertUnprocessable();
+    }
+
+    public function test_word_draft_rejects_other_formats_and_forms_without_finished_ocr(): void
+    {
+        Http::fake(['*/export/docx-draft' => Http::response('DOCX'), '*' => Http::response([], 500)]);
+        $kb = LabelKnowledgeBase::create(['name' => 'Kho', 'status' => 'active']);
+        $payload = ['scope' => 'single', 'form_ids' => [$this->form->id], 'formats' => ['docx'], 'draft' => '1', 'knowledge_base_id' => $kb->id];
+        $this->actingAs($this->admin);
+        foreach ([['knowledge'], ['docx', 'knowledge'], ['docx', 'json'], ['xlsx'], ['knowledge_files'], ['training'], ['md']] as $formats) {
+            $this->postJson('/labeler/ocr/export/generate', array_merge($payload, ['formats' => $formats]))->assertUnprocessable();
+        }
+        Http::assertNothingSent();
+        $this->assertSame(0, $kb->documents()->count());
+        $this->assertSame(0, $this->form->snapshots()->count());
+
+        $batch = LabelOcrBatch::create(['name' => 'Đợt nháp']);
+        $this->form->update(['batch_id' => $batch->id, 'status' => 'ready']);
+        $processing = $this->form->replicate();
+        $processing->status = 'processing';
+        $processing->save();
+        $processing->fields()->create(['field_key' => 'fruit', 'page_no' => 1, 'value' => 'Đang chạy', 'status' => 'pending']);
+        $this->postJson('/labeler/ocr/export/generate', array_merge($payload, ['form_ids' => [$processing->id]]))->assertUnprocessable();
+
+        // Cả đợt: chỉ lấy phiếu đã OCR xong.
+        $this->post('/labeler/ocr/export/generate', ['scope' => 'batch', 'batch_id' => $batch->id, 'formats' => ['docx'], 'draft' => '1'])
+            ->assertOk()
+            ->assertHeader('Content-Disposition', 'attachment; filename="phieu-' . $this->form->id . '-nhap.docx"');
+
+        $this->get('/labeler/ocr/export?form=' . $this->form->id)
+            ->assertOk()
+            ->assertSee('Bản nháp Word (gồm phần chưa duyệt)')
+            ->assertViewHas('formChoices', fn ($c) => ! $c->pluck('id')->contains($this->form->id))
+            ->assertViewHas('draftChoices', fn ($c) => $c->pluck('id')->all() === [$this->form->id])
+            ->assertViewHas('draftBatches', fn ($b) => $b->sole()->draft_count === 1);
+    }
+
+    public function test_word_draft_reports_an_ocr_service_that_does_not_support_it(): void
+    {
+        Http::fake(['*/export/docx-draft' => Http::response(['detail' => 'Not found'], 404)]);
+        $this->actingAs($this->admin)->post('/labeler/ocr/export/generate', [
+            'scope' => 'single', 'form_ids' => [$this->form->id], 'formats' => ['docx'], 'draft' => '1',
+        ])->assertRedirect()->assertSessionHas('error', fn ($msg) => str_contains((string) $msg, '/v1/export/docx-draft'));
+    }
 }
