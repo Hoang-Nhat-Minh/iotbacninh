@@ -186,6 +186,78 @@
             box-shadow: 0 0 25px rgba(59, 130, 246, 0.6);
         }
 
+        /* Toàn màn hình camera: hiển thị bảng điều khiển PTZ ngay trên khung hình */
+        .cam-cell:fullscreen {
+            width: 100vw;
+            height: 100vh;
+            aspect-ratio: auto;
+            border: none;
+        }
+
+        .cam-fullscreen-controls {
+            display: none;
+            position: absolute;
+            right: 18px;
+            top: 50%;
+            transform: translateY(-50%);
+            z-index: 30;
+            background: rgba(15, 23, 42, 0.82);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 16px;
+            padding: 12px;
+            color: #ffffff;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            pointer-events: auto;
+        }
+
+        .cam-cell:fullscreen .cam-fullscreen-controls {
+            display: flex;
+        }
+
+        .fs-ptz-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+
+        .fs-ptz-btn {
+            width: 44px;
+            height: 44px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            background: rgba(255, 255, 255, 0.08);
+            color: #ffffff;
+            font-size: 17px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .fs-ptz-btn:hover {
+            background: #3b82f6;
+            border-color: #3b82f6;
+        }
+
+        .fs-ptz-btn.fs-ptz-center {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            border: none;
+        }
+
+        .fs-zoom-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .fs-zoom-val {
+            font-size: 12px;
+            min-width: 38px;
+            text-align: center;
+        }
+
         /* Chế độ xem phóng to 1 camera (Single View) */
         .camera-grid-container.single-mode .cam-cell {
             display: none;
@@ -450,6 +522,63 @@
                                     onclick="event.stopPropagation(); toggleFullscreenForCam('{{ $cId }}')">
                                     <i class="bi bi-arrows-fullscreen"></i>
                                 </button>
+                            </div>
+                        </div>
+
+                        <!-- Bảng điều khiển PTZ hiển thị khi xem toàn màn hình -->
+                        <div class="cam-fullscreen-controls" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">
+                            <div class="d-flex justify-content-between align-items-center w-100 gap-2">
+                                <span class="fw-bold small"><i class="bi bi-crosshair text-success me-1"></i>{{ $cName }}</span>
+                                <button type="button" class="btn btn-sm btn-light py-0 px-2"
+                                    title="Thoát toàn màn hình"
+                                    onclick="event.stopPropagation(); toggleFullscreenForCam('{{ $cId }}')">
+                                    <i class="bi bi-fullscreen-exit"></i>
+                                </button>
+                            </div>
+                            <div class="fs-ptz-grid">
+                                <button type="button" class="fs-ptz-btn" title="Lên - Trái"
+                                    onmousedown="startContinuousPtz('Up-Left', -5, 5)" onmouseup="stopContinuousPtz('Up-Left', -5, 5)"
+                                    onmouseleave="stopContinuousPtz('Up-Left', -5, 5)" ontouchstart="startContinuousPtz('Up-Left', -5, 5)"
+                                    ontouchend="stopContinuousPtz('Up-Left', -5, 5)" onclick="moveCamera('Up-Left', -5, 5)"><i class="bi bi-arrow-up-left"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Xoay Lên"
+                                    onmousedown="startContinuousPtz('Up', 0, 5)" onmouseup="stopContinuousPtz('Up', 0, 5)"
+                                    onmouseleave="stopContinuousPtz('Up', 0, 5)" ontouchstart="startContinuousPtz('Up', 0, 5)"
+                                    ontouchend="stopContinuousPtz('Up', 0, 5)" onclick="moveCamera('Up', 0, 5)"><i class="bi bi-arrow-up"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Lên - Phải"
+                                    onmousedown="startContinuousPtz('Up-Right', 5, 5)" onmouseup="stopContinuousPtz('Up-Right', 5, 5)"
+                                    onmouseleave="stopContinuousPtz('Up-Right', 5, 5)" ontouchstart="startContinuousPtz('Up-Right', 5, 5)"
+                                    ontouchend="stopContinuousPtz('Up-Right', 5, 5)" onclick="moveCamera('Up-Right', 5, 5)"><i class="bi bi-arrow-up-right"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Xoay Trái"
+                                    onmousedown="startContinuousPtz('Left', -5, 0)" onmouseup="stopContinuousPtz('Left', -5, 0)"
+                                    onmouseleave="stopContinuousPtz('Left', -5, 0)" ontouchstart="startContinuousPtz('Left', -5, 0)"
+                                    ontouchend="stopContinuousPtz('Left', -5, 0)" onclick="moveCamera('Left', -5, 0)"><i class="bi bi-arrow-left"></i></button>
+                                <button type="button" class="fs-ptz-btn fs-ptz-center" title="Chụp ảnh tức thì"
+                                    onclick="takeSnapshot()"><i class="bi bi-camera-fill"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Xoay Phải"
+                                    onmousedown="startContinuousPtz('Right', 5, 0)" onmouseup="stopContinuousPtz('Right', 5, 0)"
+                                    onmouseleave="stopContinuousPtz('Right', 5, 0)" ontouchstart="startContinuousPtz('Right', 5, 0)"
+                                    ontouchend="stopContinuousPtz('Right', 5, 0)" onclick="moveCamera('Right', 5, 0)"><i class="bi bi-arrow-right"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Xuống - Trái"
+                                    onmousedown="startContinuousPtz('Down-Left', -5, -5)" onmouseup="stopContinuousPtz('Down-Left', -5, -5)"
+                                    onmouseleave="stopContinuousPtz('Down-Left', -5, -5)" ontouchstart="startContinuousPtz('Down-Left', -5, -5)"
+                                    ontouchend="stopContinuousPtz('Down-Left', -5, -5)" onclick="moveCamera('Down-Left', -5, -5)"><i class="bi bi-arrow-down-left"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Xoay Xuống"
+                                    onmousedown="startContinuousPtz('Down', 0, -5)" onmouseup="stopContinuousPtz('Down', 0, -5)"
+                                    onmouseleave="stopContinuousPtz('Down', 0, -5)" ontouchstart="startContinuousPtz('Down', 0, -5)"
+                                    ontouchend="stopContinuousPtz('Down', 0, -5)" onclick="moveCamera('Down', 0, -5)"><i class="bi bi-arrow-down"></i></button>
+                                <button type="button" class="fs-ptz-btn" title="Xuống - Phải"
+                                    onmousedown="startContinuousPtz('Down-Right', 5, -5)" onmouseup="stopContinuousPtz('Down-Right', 5, -5)"
+                                    onmouseleave="stopContinuousPtz('Down-Right', 5, -5)" ontouchstart="startContinuousPtz('Down-Right', 5, -5)"
+                                    ontouchend="stopContinuousPtz('Down-Right', 5, -5)" onclick="moveCamera('Down-Right', 5, -5)"><i class="bi bi-arrow-down-right"></i></button>
+                            </div>
+                            <div class="fs-zoom-row">
+                                <button type="button" class="fs-ptz-btn" style="width:38px;height:38px;" title="Thu nhỏ"
+                                    onmousedown="startContinuousPtz('ZOOM_OUT', 0, 0)" onmouseup="stopContinuousPtz('ZOOM_OUT', 0, 0)"
+                                    onmouseleave="stopContinuousPtz('ZOOM_OUT', 0, 0)" onclick="changeZoom(-0.5)"><i class="bi bi-dash-lg"></i></button>
+                                <span class="fs-zoom-val">--x</span>
+                                <button type="button" class="fs-ptz-btn" style="width:38px;height:38px;" title="Phóng to"
+                                    onmousedown="startContinuousPtz('ZOOM_IN', 0, 0)" onmouseup="stopContinuousPtz('ZOOM_IN', 0, 0)"
+                                    onmouseleave="stopContinuousPtz('ZOOM_IN', 0, 0)" onclick="changeZoom(0.5)"><i class="bi bi-plus-lg"></i></button>
                             </div>
                         </div>
                     </div>
@@ -769,6 +898,9 @@
                 if (el) el.textContent = currentZoom.toFixed(1) + 'x';
                 const badge = document.getElementById('zoom-val-badge');
                 if (badge) badge.textContent = currentZoom.toFixed(1) + 'x';
+                document.querySelectorAll('.fs-zoom-val').forEach(el => {
+                    el.textContent = currentZoom.toFixed(1) + 'x';
+                });
             }
         }
 
@@ -1362,7 +1494,12 @@
         function toggleFullscreenForCam(camId) {
             const cell = document.getElementById(`cam-cell-${camId}`);
             if (!cell) return;
-            if (!document.fullscreenElement) {
+            if (document.fullscreenElement !== cell) {
+                // Chọn đúng camera này làm camera điều khiển PTZ khi xem toàn màn hình
+                focusCamera(camId);
+                if (document.fullscreenElement) {
+                    document.exitFullscreen();
+                }
                 cell.requestFullscreen().catch(err => {});
             } else {
                 document.exitFullscreen();

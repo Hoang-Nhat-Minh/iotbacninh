@@ -3,6 +3,69 @@
 @section('title', 'Giám Sát Hình Ảnh & Video Camera IoT')
 
 @section('content')
+@push('styles')
+    <style>
+        #modal-view-media .modal-dialog {
+            max-width: 95vw;
+            width: 95vw;
+            max-height: 94vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #modal-view-media .modal-body {
+            flex: 1 1 auto;
+            overflow: hidden;
+            height: 76vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            touch-action: none;
+        }
+
+        #view-media-img {
+            max-width: 100%;
+            max-height: 100%;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+            transform-origin: center center;
+            user-select: none;
+            -webkit-user-select: none;
+            cursor: zoom-in;
+            will-change: transform;
+        }
+
+        #view-media-img.is-zoomed {
+            cursor: grab;
+        }
+
+        #view-media-img.is-dragging {
+            cursor: grabbing;
+        }
+
+        #view-media-video {
+            max-width: 100%;
+            max-height: 100%;
+            width: auto;
+            height: auto;
+        }
+
+        .media-zoom-toolbar {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .media-zoom-toolbar .media-zoom-percent {
+            min-width: 56px;
+            text-align: center;
+            font-family: monospace;
+            font-weight: 600;
+        }
+    </style>
+@endpush
 <x-page-header title="Kho Ảnh & Video Camera IoT">
     <x-slot:breadcrumbs>
         <a href="{{ url('/dashboard') }}"><i class="bi bi-house-door"></i> Trang chủ</a>
@@ -232,16 +295,31 @@
 </div>
 
 <div class="app-modal" id="modal-view-media">
-    <div class="modal-dialog" style="max-width: 700px;">
+    <div class="modal-dialog">
         <div class="modal-header">
             <h5 class="modal-title" id="view-media-title">Xem Nội Dung Media</h5>
             <button type="button" class="modal-close-btn">&times;</button>
         </div>
-        <div class="modal-body text-center p-0 bg-dark">
-            <img id="view-media-img" src="" alt="media" class="img-fluid" style="max-height: 500px; width: 100%; object-fit: contain;">
-            <video id="view-media-video" controls class="img-fluid" style="max-height: 500px; width: 100%; display: none;"></video>
+        <div class="modal-body text-center p-0 bg-dark" id="view-media-body">
+            <img id="view-media-img" src="" alt="media" draggable="false">
+            <video id="view-media-video" controls style="display: none;"></video>
         </div>
         <div class="modal-footer">
+            <div class="media-zoom-toolbar me-auto" id="media-zoom-toolbar">
+                <button type="button" class="btn btn-light btn-sm" onclick="zoomMedia(-0.5)" title="Thu nhỏ">
+                    <i class="bi bi-zoom-out"></i>
+                </button>
+                <span class="media-zoom-percent text-white" id="media-zoom-percent">100%</span>
+                <button type="button" class="btn btn-light btn-sm" onclick="zoomMedia(0.5)" title="Phóng to">
+                    <i class="bi bi-zoom-in"></i>
+                </button>
+                <button type="button" class="btn btn-outline-light btn-sm" onclick="resetMediaZoom()" title="Về kích thước gốc">
+                    <i class="bi bi-arrow-counterclockwise"></i> 100%
+                </button>
+            </div>
+            <span class="text-muted small me-auto d-none d-md-inline" id="media-zoom-hint">
+                Cuộn chuột để zoom &bull; Kéo để di chuyển ảnh
+            </span>
             <button type="button" class="btn btn-secondary btn-modal-close">Đóng</button>
         </div>
     </div>
@@ -315,24 +393,112 @@
 
 @push('scripts')
 <script>
+let mediaZoom = 1;
+let mediaPanX = 0;
+let mediaPanY = 0;
+let mediaDragging = false;
+let mediaDragStartX = 0;
+let mediaDragStartY = 0;
+
+function applyMediaTransform() {
+    const imgEl = document.getElementById('view-media-img');
+    if (!imgEl) return;
+    imgEl.style.transform = `translate(${mediaPanX}px, ${mediaPanY}px) scale(${mediaZoom})`;
+    imgEl.classList.toggle('is-zoomed', mediaZoom > 1);
+    const percentEl = document.getElementById('media-zoom-percent');
+    if (percentEl) percentEl.textContent = Math.round(mediaZoom * 100) + '%';
+}
+
+function zoomMedia(delta) {
+    const next = Math.min(8, Math.max(1, Math.round((mediaZoom + delta) * 10) / 10));
+    mediaZoom = next;
+    if (mediaZoom <= 1) {
+        mediaPanX = 0;
+        mediaPanY = 0;
+    }
+    applyMediaTransform();
+}
+
+function resetMediaZoom() {
+    mediaZoom = 1;
+    mediaPanX = 0;
+    mediaPanY = 0;
+    mediaDragging = false;
+    applyMediaTransform();
+}
+
 function openViewMediaModal(type, url, name) {
     document.getElementById('view-media-title').textContent = name;
     const imgEl = document.getElementById('view-media-img');
     const vidEl = document.getElementById('view-media-video');
+    const zoomToolbar = document.getElementById('media-zoom-toolbar');
+    const zoomHint = document.getElementById('media-zoom-hint');
+    resetMediaZoom();
     if (type === 'video') {
         imgEl.style.display = 'none';
         imgEl.src = '';
         vidEl.style.display = 'block';
         vidEl.src = url;
+        if (zoomToolbar) zoomToolbar.classList.add('d-none');
+        if (zoomHint) zoomHint.classList.add('d-none');
     } else {
         vidEl.style.display = 'none';
         vidEl.pause();
         vidEl.src = '';
         imgEl.style.display = 'block';
         imgEl.src = url;
+        if (zoomToolbar) zoomToolbar.classList.remove('d-none');
+        if (zoomHint) zoomHint.classList.remove('d-none');
     }
     openModal('modal-view-media');
 }
+
+(function initMediaZoom() {
+    const body = document.getElementById('view-media-body');
+    const imgEl = document.getElementById('view-media-img');
+    if (!body || !imgEl) return;
+
+    body.addEventListener('wheel', function (e) {
+        if (imgEl.style.display === 'none') return;
+        e.preventDefault();
+        zoomMedia(e.deltaY < 0 ? 0.5 : -0.5);
+    }, { passive: false });
+
+    imgEl.addEventListener('dblclick', function (e) {
+        e.stopPropagation();
+        if (mediaZoom > 1) {
+            resetMediaZoom();
+        } else {
+            mediaZoom = 2.5;
+            applyMediaTransform();
+        }
+    });
+
+    imgEl.addEventListener('pointerdown', function (e) {
+        if (mediaZoom <= 1) return;
+        e.preventDefault();
+        mediaDragging = true;
+        mediaDragStartX = e.clientX - mediaPanX;
+        mediaDragStartY = e.clientY - mediaPanY;
+        imgEl.classList.add('is-dragging');
+        imgEl.setPointerCapture(e.pointerId);
+    });
+
+    imgEl.addEventListener('pointermove', function (e) {
+        if (!mediaDragging) return;
+        mediaPanX = e.clientX - mediaDragStartX;
+        mediaPanY = e.clientY - mediaDragStartY;
+        applyMediaTransform();
+    });
+
+    const stopDrag = function () {
+        if (!mediaDragging) return;
+        mediaDragging = false;
+        imgEl.classList.remove('is-dragging');
+    };
+    imgEl.addEventListener('pointerup', stopDrag);
+    imgEl.addEventListener('pointercancel', stopDrag);
+})();
 function openRenameMediaModal(id, name) {
     document.getElementById('rename-media-id').value = id;
     document.getElementById('rename-media-name').value = name;
