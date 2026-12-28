@@ -123,6 +123,7 @@ Mọi request từ Laravel gửi tới `ocr_service` đều đính kèm header:
 | `POST /v1/ocr` | JSON hoặc multipart (`image`, `bboxes`, `model_config`, `hints`) | `200 JSON`: `{"results": [{"field_key", "text", "conf", "words": [{"text", "bbox", "conf"}], "latency_ms"}]}` |
 | `POST /v1/models/test` | `multipart/form-data`: `file` (ảnh crop), `model_config` (JSON) | `200 JSON`: `{"text": "...", "conf": 0.92, "words": [...], "latency_ms": 145}` |
 | `POST /v1/export/docx` | JSON `{ "template_id", "forms": [...] }` | Binary `.docx` |
+| `POST /v1/export/docx-draft` | Như trên; mỗi trường thêm `review` (`null` / `pending` / `question` / `expert`) và `notes: [{ "author", "text" }]`, phiếu thêm `notes` cho dấu không gắn trường | Binary `.docx` có màu và comment |
 | `POST /v1/export/xlsx` | JSON `{ "forms_by_template": { "b1": [{ "fields": [...], "marks": [...] }] } }` | Binary `.xlsx` |
 | `POST /v1/export/training` | JSON `{ "pages": [{ "image": "<base64>", "items": [{ "id", "value", "bbox_norm" }] }] }` | Binary `.zip` (crop + `labels.jsonl`) |
 
@@ -170,5 +171,5 @@ Xem kế hoạch, thứ tự nhánh và tiêu chí nghiệm thu trong [OCR_PHASE
 
 - **Cộng tác.** Máy chủ HTTP OCR dùng cổng 9060. Tiến trình riêng `python ocr_collab.py` nghe loopback cổng 9061. Đặt `OCR_SERVICE_TOKEN` giống bên Laravel và `OCR_INTERNAL_URL` tới HTTP Laravel trên loopback, kết thúc bằng `/labeler/ocr/internal`. Docker dùng chung network namespace của app để callback thật sự đến từ loopback. Trên HTTPS, đặt `OCR_COLLAB_URL=/labeler/ocr/ws/` và dùng đoạn proxy ở trên. Mỗi tab lấy token mới sau khi kết nối lại. Các chỉnh sửa chưa gửi được giữ trong tab đang mở.
 - **Lịch sử.** Mở **Lịch sử** từ phiếu. Đặt `OCR_CROSS_REVIEW=true` để yêu cầu người khác duyệt trường vừa sửa. Khi khôi phục, trường quay lại trạng thái đã sửa.
-- **Xuất.** Chọn phiếu hoặc đợt và định dạng tại `/labeler/ocr/export`. Bản chụp được tạo khi xuất thành công. Training cần ảnh quét và tọa độ đủ để ghép ảnh với nhãn. Kho tri thức dùng các câu trả lời B1–B4 đã lọc thông tin cá nhân. Word sử dụng file gốc nếu thư mục mẫu có `source/*.docx`; mẫu tùy biến thiếu file gốc dùng bố cục văn bản.
+- **Xuất.** Chọn phiếu hoặc đợt và định dạng tại `/labeler/ocr/export`. Bản chụp được tạo khi xuất thành công. Training cần ảnh quét và tọa độ đủ để ghép ảnh với nhãn. Kho tri thức dùng các câu trả lời B1–B4 đã lọc thông tin cá nhân. Word sử dụng file gốc nếu thư mục mẫu có `source/*.docx`; mẫu tùy biến thiếu file gốc dùng bố cục văn bản. Chế độ **Bản nháp Word** xuất được cả phiếu chưa duyệt, xem mục 9 trong `OCR_DECISIONS.md`.
 - **Mẫu.** Trong trang chi tiết, admin chọn trường và kéo khung hoặc thay ảnh mẫu trắng PNG. Lưu khung tạo phiên bản mới. Markdown xuất từ hệ thống mang mã trường trong comment `ocr-field` và giá trị ở dòng trích dẫn. Chọn đúng phiên bản mẫu khi nhập lại. Các trường chưa có giá trị nhập chờ đối soát.

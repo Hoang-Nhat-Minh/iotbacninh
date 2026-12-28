@@ -296,6 +296,15 @@ class OcrServiceClient
         return $this->postBinary('/v1/export/docx', array_merge($payload, ['template_id' => $templateId]));
     }
 
+    /**
+     * Endpoint riêng (không phải cờ trong payload) để dịch vụ OCR bản cũ báo lỗi 404
+     * thay vì trả về file Word không bôi màu, trông như đã duyệt.
+     */
+    public function exportDraftDocx(string $templateId, array $payload): string
+    {
+        return $this->postBinary('/v1/export/docx-draft', array_merge($payload, ['template_id' => $templateId]));
+    }
+
     public function exportXlsx(array $payload): string
     {
         return $this->postBinary('/v1/export/xlsx', $payload);

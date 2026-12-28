@@ -18,13 +18,17 @@ class OcrExportService
         private readonly OcrPageImageController $images
     ) {}
 
-    public function capture(LabelOcrForm $form, bool $includePii, bool $withMarks): array
+    /**
+     * @param  bool  $draft  Bản nháp Word: nhận cả trường chưa duyệt, kèm `review`/`notes` để bôi màu và tạo comment.
+     */
+    public function capture(LabelOcrForm $form, bool $includePii, bool $withMarks, bool $draft = false): array
     {
+        $openMarks = $draft ? $this->openQuestions($form) : collect();
         $tpl = $this->status->getTemplateForForm($form);
         $pages = $form->pages()->get()->keyBy('page_no');
         $fields = [];
         foreach ($form->fields()->with('events')->orderBy('page_no')->orderBy('id')->get() as $f) {
-            abort_unless($f->status === 'approved', 422, 'Phiếu còn trường chưa duyệt.');
+            abort_unless($draft || $f->status === 'approved', 422, 'Phiếu còn trường chưa duyệt.');
             $pii = $this->status->isFieldPii($tpl, $f->field_key, $form->template_id);
             if ($pii && ! $includePii) {
                 continue;
@@ -46,6 +50,7 @@ class OcrExportService
                     $columnIndex = $index === false ? null : $index;
                 }
             }
+            $questions = $openMarks->where('field_id', $f->id);
             $fields[] = $f->only(['id', 'field_key', 'value', 'value_delta', 'page_no', 'ocr_text', 'ocr_conf', 'words', 'reviewed_by', 'reviewed_at']) + [
                 'label' => $def['label'] ?? $f->field_key, 'question' => $def['question'] ?? null,
                 'section' => $def['section'] ?? null, 'type' => $def['type'] ?? 'text_line',
@@ -53,9 +58,12 @@ class OcrExportService
                 'knowledge' => $def !== null && ! $pii && in_array($form->template_id, ['b1','b2','b3','b4'], true)
                     && $tpl?->kind === 'questionnaire' && ! in_array($def['section'] ?? null, ['A'], true),
                 'history' => $f->events->map->only(['id','action','user_id','old_value','new_value','created_at'])->values()->all(),
-            ];
+            ] + ($draft ? [
+                'review' => $questions->isNotEmpty() ? $questions->first()['review'] : ($f->status === 'approved' ? null : 'pending'),
+                'notes' => $questions->whereNotNull('text')->values()->all(),
+            ] : []);
         }
-        abort_if(empty($fields), 422, 'Phiếu chưa có trường đã duyệt trong phạm vi được xuất.');
+        abort_if(empty($fields), 422, $draft ? 'Phiếu chưa có trường nào để xuất.' : 'Phiếu chưa có trường đã duyệt trong phạm vi được xuất.');
         $ids = array_column($fields, 'id');
         $marks = $withMarks ? $form->marks()->with('comments')->get()
             ->filter(fn ($m) => in_array($m->field_id, $ids, true) || ($includePii && $m->field_id === null))
@@ -65,8 +73,36 @@ class OcrExportService
             'kind' => $tpl?->kind, 'title' => $tpl?->title ?? $form->template_id, 'audience' => $tpl?->audience,
             'location' => $form->location, 'sections' => collect($tpl?->schema['sections'] ?? [])->pluck('title','id')->all(),
             'fields' => $fields, 'marks' => $marks, 'has_scan' => ($form->meta['source'] ?? '') !== 'markdown',
-            'version' => 1 + (int) $form->snapshots()->max('version'),
-        ];
+        ] + ($draft
+            ? ['draft' => true, 'notes' => $openMarks->whereNull('field_id')->whereNotNull('text')->values()->all()]
+            : ['version' => 1 + (int) $form->snapshots()->max('version')]);
+    }
+
+    /**
+     * Dấu còn mở cần người khác trả lời, dấu đỏ xếp trước để quyết định màu của trường.
+     * `text` là nội dung comment Word; dấu cam không có ghi chú thì chỉ bôi màu (`text` = null).
+     */
+    private function openQuestions(LabelOcrForm $form): Collection
+    {
+        return $form->marks()->whereIn('color', ['red', 'orange'])->whereNull('resolved_at')
+            ->with(['creator:id,name', 'comments' => fn ($q) => $q->orderBy('id'), 'comments.user:id,name'])
+            ->orderBy('id')->get()
+            ->sortBy(fn ($m) => $m->color === 'red' ? 0 : 1)
+            ->map(function ($m) {
+                $red = $m->color === 'red';
+                $lines = $m->comments->map(fn ($c) => ($c->user?->name ?? 'Không rõ').' ('.$c->created_at?->format('H:i d/m/Y').'): '.$c->body);
+                if ($red && $lines->isEmpty()) {
+                    $lines->push('(Chưa ghi nội dung thắc mắc)');
+                }
+
+                return [
+                    'field_id' => $m->field_id,
+                    'review' => $red ? 'expert' : 'question',
+                    'author' => $m->creator?->name ?? 'Không rõ',
+                    'text' => $lines->isEmpty() ? null
+                        : $lines->prepend($red ? 'Thắc mắc chờ chuyên gia' : 'Nghi ngờ / nhờ xem chéo')->implode("\n"),
+                ];
+            })->values();
     }
 
     public static function markdown(array $form): string
@@ -93,12 +129,15 @@ class OcrExportService
     {
         $files = [];
         foreach ($forms as $form) {
-            $name = 'phieu-'.$form['id'].'-v'.$form['version'];
+            $draft = $form['draft'] ?? false;
+            $name = 'phieu-'.$form['id'].($draft ? '-nhap' : '-v'.$form['version']);
             if (in_array('md', $formats, true)) {
                 $files[$name.'.md'] = self::markdown($form);
             }
             if (in_array('docx', $formats, true)) {
-                $files[$name.'.docx'] = $this->client->exportDocx($form['template_id'], ['forms' => [$form]]);
+                $files[$name.'.docx'] = $draft
+                    ? $this->client->exportDraftDocx($form['template_id'], ['forms' => [$form]])
+                    : $this->client->exportDocx($form['template_id'], ['forms' => [$form]]);
             }
             if (in_array('json', $formats, true)) {
                 $files[$name.'.json'] = json_encode($form, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);

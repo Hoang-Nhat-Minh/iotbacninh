@@ -32,6 +32,28 @@
 
                 </div>
 
+                <!-- Chế độ xuất: bản nháp Word nhận cả phần chưa duyệt, không ghi gì vào DB -->
+                @php $draftMode = (string) old('draft', '0') === '1'; @endphp
+                <div class="d-flex flex-wrap gap-2" id="ocr-export-modes" role="radiogroup" aria-label="Chế độ xuất">
+                    <label class="ocr-scope-pill">
+                        <input type="radio" name="draft" value="0" class="form-check-input mt-0" @checked(!$draftMode)>
+                        <span>Xuất chính thức</span>
+                    </label>
+                    <label class="ocr-scope-pill">
+                        <input type="radio" name="draft" value="1" class="form-check-input mt-0" @checked($draftMode)>
+                        <span>Bản nháp Word (gồm phần chưa duyệt)</span>
+                    </label>
+                </div>
+                <div class="alert alert-info small mb-0 d-none" data-export-mode="draft">
+                    <input type="hidden" name="formats[]" value="docx" disabled>
+                    <div class="mb-2">Chỉ xuất Word để xem và hỏi chuyên gia. Không lưu bản chụp, không đẩy vào Kho tri thức, không đổi trạng thái duyệt.</div>
+                    <div class="d-flex flex-wrap gap-2 text-dark">
+                        <span class="px-2 rounded" style="background: #BDD7EE;">Chưa duyệt</span>
+                        <span class="px-2 rounded" style="background: #F9B074;">Nghi ngờ / nhờ xem chéo</span>
+                        <span class="px-2 rounded" style="background: #FFFF00;">Thắc mắc chờ chuyên gia, có comment</span>
+                    </div>
+                </div>
+
                 <!-- Phạm vi xuất -->
                 <div class="d-flex flex-wrap gap-2" id="ocr-export-scopes">
                     <label class="ocr-scope-pill">
@@ -66,8 +88,23 @@
                         @endforeach
                     </select>
                 </label>
+                <label id="ocr-draft-form-choice" hidden>Phiếu đã OCR xong
+                    <select name="form_ids[]" class="form-select" multiple disabled>
+                        @foreach ($draftChoices as $choice)
+                            @php
+                                $draftNotes = array_filter([
+                                    $choice->pending_fields > 0 ? $choice->pending_fields . ' trường chưa duyệt' : null,
+                                    $choice->open_red_marks > 0 ? $choice->open_red_marks . ' thắc mắc chờ chuyên gia' : null,
+                                ]);
+                            @endphp
+                            <option value="{{ $choice->id }}" @selected(in_array((string) $choice->id, $selectedFormIds, true))>
+                                {{ $choice->code ?: '#'.$choice->id }}{{ $draftNotes ? ' (' . implode(', ', $draftNotes) . ')' : '' }}
+                            </option>
+                        @endforeach
+                    </select>
+                </label>
                 @if ($blockedForms->isNotEmpty())
-                    <div class="alert alert-warning small mb-0" role="status">
+                    <div class="alert alert-warning small mb-0" role="status" data-export-mode="official">
                         <div class="fw-semibold mb-1">
                             {{ $blockedFormsTotal }} phiếu bị chặn khi xuất mặc định (sửa một trường sau khi duyệt sẽ huỷ duyệt trường đó):
                         </div>
@@ -111,6 +148,15 @@
                         @endforeach
                     </select>
                 </label>
+                <label id="ocr-draft-batch-choice" hidden>Đợt nhập
+                    <select name="batch_id" class="form-select" disabled>
+                        @foreach ($draftBatches as $batch)
+                            <option value="{{ $batch->id }}" @selected((string) old('batch_id') === (string) $batch->id)>
+                                {{ $batch->name }} ({{ $batch->draft_count }} phiếu)
+                            </option>
+                        @endforeach
+                    </select>
+                </label>
                 <!-- Lọc theo mẫu phiếu -->
                 <div>
                     <label class="form-label mb-1" for="ocr-export-template">Mẫu phiếu áp dụng</label>
@@ -125,7 +171,7 @@
                 </div>
 
                 <!-- Lưới 6 định dạng -->
-                <div class="ocr-format-grid" id="ocr-export-formats">
+                <div class="ocr-format-grid" id="ocr-export-formats" data-export-mode="official">
                     <label class="ocr-format-card is-selected">
                         <input type="checkbox" name="formats[]" class="form-check-input mt-1 ocr-format-check" value="docx" checked>
                         <span class="d-flex flex-column gap-1">
@@ -175,12 +221,12 @@
                     </label>
                 </div>
 
-                <label class="ocr-format-card">
+                <label class="ocr-format-card" data-export-mode="official">
                     <input type="checkbox" name="formats[]" class="form-check-input mt-1 ocr-format-check" value="knowledge_files">
                     <span>Tải bộ tri thức theo phần (.md và .jsonl)</span>
                 </label>
                 <!-- Chọn Kho tri thức RAG đích -->
-                <div>
+                <div data-export-mode="official">
                     <label class="form-label mb-1" for="ocr-export-kb">Kho tri thức RAG đích (khi đẩy tri thức)</label>
                     <select name="knowledge_base_id" id="ocr-export-kb" class="form-select">
                         @forelse ($knowledgeBases as $kb)
@@ -193,12 +239,12 @@
 
                 <!-- Tùy chọn lọc -->
                 <div class="d-flex flex-column gap-2">
-                    <label class="d-flex align-items-center gap-2 mb-0">
+                    <label class="d-flex align-items-center gap-2 mb-0" data-export-mode="official">
                         <input type="hidden" name="without_red" value="0">
                         <input type="checkbox" name="without_red" id="ocr-without-red-check" value="1" class="form-check-input mt-0" @checked((string) old('without_red', '1') === '1')>
                         <span>Chỉ lấy phiếu không còn dấu đỏ</span>
                     </label>
-                    <label class="d-flex align-items-center gap-2 mb-0">
+                    <label class="d-flex align-items-center gap-2 mb-0" data-export-mode="official">
                         <input type="checkbox" name="with_marks" value="1" class="form-check-input mt-0" @checked((bool) old('with_marks', false))>
                         <span>Kèm ghi chú và dấu màu</span>
                     </label>
@@ -207,7 +253,8 @@
 
                 <div class="mt-auto pt-3 border-top d-flex flex-wrap justify-content-between align-items-center gap-2"
                     style="border-color: var(--ocr-divider) !important;">
-                    <span class="small text-muted">{{ $eligibleFormsCount }}/{{ $totalFormsCount }} phiếu đủ điều kiện xuất</span>
+                    <span class="small text-muted" data-export-mode="official">{{ $eligibleFormsCount }}/{{ $totalFormsCount }} phiếu đủ điều kiện xuất</span>
+                    <span class="small text-muted d-none" data-export-mode="draft">{{ $draftChoices->count() }}/{{ $totalFormsCount }} phiếu xuất được bản nháp</span>
                     <button type="submit" class="btn btn-primary-gradient px-4" id="ocr-export-submit-btn">
                         <i class="bi bi-download"></i>
                         <span>Xuất 2 định dạng</span>
@@ -268,7 +315,10 @@
 @push('scripts')
     <script>
         document.addEventListener('DOMContentLoaded', function () {
+            const modePills = document.querySelectorAll('#ocr-export-modes .ocr-scope-pill');
             const scopePills = document.querySelectorAll('#ocr-export-scopes .ocr-scope-pill');
+            const draftFormsSelect = document.querySelector('#ocr-draft-form-choice select');
+            const draftBatchSelect = document.querySelector('#ocr-draft-batch-choice select');
             const formsSelect = document.querySelector('#ocr-form-choice select');
             const batchSelect = document.querySelector('#ocr-batch-choice select');
             const withoutRedCheck = document.getElementById('ocr-without-red-check');
@@ -277,7 +327,25 @@
             const formatCards = document.querySelectorAll('.ocr-format-card');
             const submitBtn = document.getElementById('ocr-export-submit-btn');
 
+            function isDraft() {
+                return document.querySelector('[name="draft"]:checked')?.value === '1';
+            }
+
+            function updateDraftButtonState() {
+                const batch = document.querySelector('[name="scope"]:checked')?.value === 'batch';
+                const select = batch ? draftBatchSelect : draftFormsSelect;
+                const ready = Array.from(select.selectedOptions).some(o => o.value);
+                blockHint.classList.add('d-none');
+                submitBtn.disabled = !ready;
+                submitBtn.querySelector('span').textContent = ready ? 'Xuất bản nháp Word'
+                    : (select.options.length === 0 ? 'Chưa có phiếu OCR xong' : 'Chọn ít nhất 1 phiếu');
+            }
+
             function updateExportButtonState() {
+                if (isDraft()) {
+                    updateDraftButtonState();
+                    return;
+                }
                 let formatCount = 0;
                 let needsKnowledgeBase = false;
                 formatCards.forEach(function (card) {
@@ -337,18 +405,27 @@
 
             function updateScope() {
                 const scope = document.querySelector('[name="scope"]:checked').value;
-                formsSelect.multiple = scope === 'selected';
-                formsSelect.disabled = scope === 'batch';
-                formsSelect.required = !formsSelect.disabled;
-                document.querySelector('#ocr-form-choice').hidden = formsSelect.disabled;
-                document.querySelector('#ocr-batch-choice').hidden = !formsSelect.disabled;
-                scopePills.forEach(p => p.classList.toggle('is-selected', p.querySelector('input').checked));
+                const draft = isDraft();
+                // Phần của chế độ không dùng phải bị khoá để trình duyệt không gửi lên máy chủ.
+                document.querySelectorAll('[data-export-mode]').forEach(function (el) {
+                    const active = (el.dataset.exportMode === 'draft') === draft;
+                    el.classList.toggle('d-none', !active);
+                    el.querySelectorAll('input, select').forEach(input => { input.disabled = !active; });
+                });
+                [[formsSelect, false], [draftFormsSelect, true], [batchSelect, false], [draftBatchSelect, true]].forEach(function ([select, forDraft]) {
+                    const picksForms = select === formsSelect || select === draftFormsSelect;
+                    const active = forDraft === draft && picksForms === (scope !== 'batch');
+                    if (picksForms) select.multiple = scope === 'selected';
+                    select.disabled = !active;
+                    select.required = active;
+                    select.closest('label').hidden = !active;
+                });
+                [...modePills, ...scopePills].forEach(p => p.classList.toggle('is-selected', p.querySelector('input').checked));
                 updateExportButtonState();
             }
 
-            scopePills.forEach(p => p.addEventListener('change', updateScope));
-            formsSelect?.addEventListener('change', updateExportButtonState);
-            batchSelect?.addEventListener('change', updateExportButtonState);
+            [...modePills, ...scopePills].forEach(p => p.addEventListener('change', updateScope));
+            [formsSelect, draftFormsSelect, batchSelect, draftBatchSelect].forEach(s => s.addEventListener('change', updateExportButtonState));
             withoutRedCheck?.addEventListener('change', updateExportButtonState);
             kbSelect?.addEventListener('change', updateExportButtonState);
             formatCards.forEach(function (card) {
