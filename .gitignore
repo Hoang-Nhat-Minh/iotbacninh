@@ -28,3 +28,4 @@ KE_HOACH_KIEM_THU.txt
 __pycache__
 .freebuff
 iotbacninh.sql
+/.phpunit.result.cache

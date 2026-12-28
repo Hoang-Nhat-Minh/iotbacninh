@@ -622,6 +622,34 @@
                     <span>Export Dataset Text</span>
                 </a>
 
+                <div class="labeler-nav-section">Số Hoá Phiếu (OCR)</div>
+                <a href="{{ route('labeler.ocr.index') }}"
+                    class="labeler-nav-link {{ request()->is('labeler/ocr') || request()->is('labeler/ocr/forms*') ? 'active' : '' }}"
+                    data-tooltip="Phiếu khảo sát">
+                    <span class="nav-icon"><i class="bi bi-file-earmark-text-fill"></i></span>
+                    <span>Phiếu khảo sát</span>
+                </a>
+                <a href="{{ route('labeler.ocr.templates.index') }}"
+                    class="labeler-nav-link {{ request()->is('labeler/ocr/templates*') ? 'active' : '' }}"
+                    data-tooltip="Mẫu phiếu">
+                    <span class="nav-icon"><i class="bi bi-layout-text-window-reverse"></i></span>
+                    <span>Mẫu phiếu</span>
+                </a>
+                @if (Auth::user()?->isAdmin())
+                    <a href="{{ route('labeler.ocr.models.index') }}"
+                        class="labeler-nav-link {{ request()->is('labeler/ocr/models*') ? 'active' : '' }}"
+                        data-tooltip="Mô hình OCR">
+                        <span class="nav-icon"><i class="bi bi-cpu-fill"></i></span>
+                        <span>Mô hình OCR</span>
+                    </a>
+                @endif
+                <a href="{{ route('labeler.ocr.export.index') }}"
+                    class="labeler-nav-link {{ request()->is('labeler/ocr/export*') ? 'active' : '' }}"
+                    data-tooltip="Xuất dữ liệu OCR">
+                    <span class="nav-icon"><i class="bi bi-box-arrow-up-right"></i></span>
+                    <span>Xuất dữ liệu OCR</span>
+                </a>
+
                 <div class="labeler-nav-section">Tri Thức</div>
                 <a href="{{ route('labeler.knowledge') }}"
                     class="labeler-nav-link {{ request()->is('labeler/knowledge*') ? 'active' : '' }}"

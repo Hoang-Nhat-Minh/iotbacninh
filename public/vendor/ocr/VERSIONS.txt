@@ -1,0 +1,5 @@
+konva.min.js  | Konva 9.3.16   | https://cdn.jsdelivr.net/npm/konva@9.3.16/konva.min.js
+quill.js      | Quill 2.0.3    | https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js
+quill.snow.css| Quill 2.0.3    | https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.snow.css
+split.min.js  | Split.js 1.6.5 | https://cdn.jsdelivr.net/npm/split.js@1.6.5/dist/split.min.js
+yjs.min.js    | Yjs 13.6.27 + lib0 | esbuild 0.25.12, entry: export {Doc, encodeStateAsUpdate, applyUpdate} from 'yjs'; --bundle --minify --global-name=OcrYjs
