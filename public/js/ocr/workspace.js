@@ -457,15 +457,24 @@ document.addEventListener('DOMContentLoaded', function () {
         return a[0] < bx2 && ax2 > b[0] && a[1] < by2 && ay2 > b[1];
     }
 
+    function questionNumber(field) {
+        const m = /^Câu\s+(\d+)/i.exec(field.question || '');
+        return m ? Number(m[1]) : 0;
+    }
+
     // Fields a drawn region can be read into: this page's, then those of the neighbouring pages, since a table
     // that breaks across pages can have rows filed under the wrong one. The server moves the field to this page.
+    // `continued` is the previous page's last question: the one that runs on to the top of this page.
     function getRegionFieldGroups() {
         const editable = state.fields.filter(f => f.type !== 'signature');
         const here = editable.filter(f => f.page_no === state.currentPageNo);
         const elsewhere = editable.filter(f => f.page_no !== state.currentPageNo && (
             here.length === 0 || f.id === state.activeFieldId || Math.abs(f.page_no - state.currentPageNo) === 1
         ));
-        return { here, elsewhere };
+        const previous = elsewhere.filter(f => f.page_no === state.currentPageNo - 1);
+        const lastQuestion = Math.max(0, ...previous.map(questionNumber));
+        const continued = lastQuestion > 0 ? previous.filter(f => questionNumber(f) === lastQuestion) : [];
+        return { here, continued, elsewhere: elsewhere.filter(f => !continued.includes(f)) };
     }
 
     function formatRegionFieldLabel(field) {
@@ -576,7 +585,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         const regionFields = getRegionFieldGroups();
-        const editableOptions = [...regionFields.here, ...regionFields.elsewhere];
+        const editableOptions = [...regionFields.here, ...regionFields.continued, ...regionFields.elsewhere];
         const activeEditable = editableOptions.find(f => f.id === state.activeFieldId) || null;
         const targetField = (matchedField && matchedField.type !== 'signature')
             ? matchedField
@@ -592,13 +601,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     parent.appendChild(opt);
                 });
             };
-            addFieldOptions(regionFieldSelect, regionFields.here);
-            if (regionFields.elsewhere.length > 0) {
+            const addFieldGroup = function (label, fields) {
+                if (fields.length === 0) return;
                 const group = document.createElement('optgroup');
-                group.label = 'Trang khác (OCR xong sẽ chuyển về trang ' + state.currentPageNo + ')';
-                addFieldOptions(group, regionFields.elsewhere);
+                group.label = label;
+                addFieldOptions(group, fields);
                 regionFieldSelect.appendChild(group);
-            }
+            };
+            addFieldGroup('Nối từ trang ' + (state.currentPageNo - 1) + ' sang', regionFields.continued);
+            addFieldGroup('Trang ' + state.currentPageNo, regionFields.here);
+            addFieldGroup('Trang khác (OCR xong sẽ chuyển về trang ' + state.currentPageNo + ')', regionFields.elsewhere);
             if (targetField) {
                 regionFieldSelect.value = String(targetField.id);
             }
