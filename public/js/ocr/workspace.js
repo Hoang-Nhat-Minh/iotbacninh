@@ -457,22 +457,25 @@ document.addEventListener('DOMContentLoaded', function () {
         return a[0] < bx2 && ax2 > b[0] && a[1] < by2 && ay2 > b[1];
     }
 
-    function getEditableFieldsForRegionSelect() {
-        const pageEditable = state.fields.filter(
-            f => f.page_no === state.currentPageNo && f.type !== 'signature'
-        );
-        const active = state.fields.find(f => f.id === state.activeFieldId);
-        if (active && active.type !== 'signature' && !pageEditable.some(f => f.id === active.id)) {
-            return [active, ...pageEditable];
-        }
-        if (pageEditable.length > 0) {
-            return pageEditable;
-        }
-        return state.fields.filter(f => f.type !== 'signature');
+    // Fields a drawn region can be read into: this page's, then those of the neighbouring pages, since a table
+    // that breaks across pages can have rows filed under the wrong one. The server moves the field to this page.
+    function getRegionFieldGroups() {
+        const editable = state.fields.filter(f => f.type !== 'signature');
+        const here = editable.filter(f => f.page_no === state.currentPageNo);
+        const elsewhere = editable.filter(f => f.page_no !== state.currentPageNo && (
+            here.length === 0 || f.id === state.activeFieldId || Math.abs(f.page_no - state.currentPageNo) === 1
+        ));
+        return { here, elsewhere };
     }
 
     function formatRegionFieldLabel(field) {
-        const raw = (field.question ? field.question + ' · ' : '') + (field.label || field.field_key);
+        let label = field.label || field.field_key;
+        if (field.table_id || Array.isArray(field.rows)) {
+            // A table cell's label opens with the whole question; only its row and column tell cells apart.
+            label = label.split(' — ').pop();
+        }
+        const raw = (field.page_no !== state.currentPageNo ? 'Tr.' + field.page_no + ' · ' : '')
+            + (field.question ? field.question + ' · ' : '') + label;
         return raw.length > 42 ? raw.slice(0, 41) + '…' : raw;
     }
 
@@ -572,7 +575,8 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
 
-        const editableOptions = getEditableFieldsForRegionSelect();
+        const regionFields = getRegionFieldGroups();
+        const editableOptions = [...regionFields.here, ...regionFields.elsewhere];
         const activeEditable = editableOptions.find(f => f.id === state.activeFieldId) || null;
         const targetField = (matchedField && matchedField.type !== 'signature')
             ? matchedField
@@ -580,12 +584,21 @@ document.addEventListener('DOMContentLoaded', function () {
 
         if (regionFieldSelect) {
             regionFieldSelect.innerHTML = '';
-            editableOptions.forEach(function (f) {
-                const opt = document.createElement('option');
-                opt.value = String(f.id);
-                opt.textContent = formatRegionFieldLabel(f);
-                regionFieldSelect.appendChild(opt);
-            });
+            const addFieldOptions = function (parent, fields) {
+                fields.forEach(function (f) {
+                    const opt = document.createElement('option');
+                    opt.value = String(f.id);
+                    opt.textContent = formatRegionFieldLabel(f);
+                    parent.appendChild(opt);
+                });
+            };
+            addFieldOptions(regionFieldSelect, regionFields.here);
+            if (regionFields.elsewhere.length > 0) {
+                const group = document.createElement('optgroup');
+                group.label = 'Trang khác (OCR xong sẽ chuyển về trang ' + state.currentPageNo + ')';
+                addFieldOptions(group, regionFields.elsewhere);
+                regionFieldSelect.appendChild(group);
+            }
             if (targetField) {
                 regionFieldSelect.value = String(targetField.id);
             }

@@ -937,6 +937,11 @@ class OcrWorkspaceController extends Controller
                             continue;
                         }
 
+                        $fromPageNo = (int) $field->page_no;
+                        if ($page !== null && $fromPageNo !== (int) $page->page_no) {
+                            $this->moveFieldToPage($field, $pagesByNo->get($fromPageNo), $page);
+                        }
+
                         $oldVal = $field->value;
                         $field->value = $newText;
                         $field->value_delta = null;
@@ -964,6 +969,8 @@ class OcrWorkspaceController extends Controller
                                 'variant' => $regionPayload['variant'],
                                 'region' => $regionPayload['box'],
                                 'result_id' => $resultModel->id,
+                                'from_page_no' => $fromPageNo,
+                                'page_no' => (int) $field->page_no,
                             ],
                         ]);
                         $updatedCount++;
@@ -1034,6 +1041,22 @@ class OcrWorkspaceController extends Controller
             $job->update(['status' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 500)]);
             throw $e;
         }
+    }
+
+    /**
+     * Chuyển trường sang trang mà người dùng vừa khoanh (ví dụ dòng của bảng bị ngắt sang trang sau) và gỡ khung cũ
+     * ở trang trước. Khung mới do dispatchReocrGroup ghi vào trang đích; trường được lưu ở nơi gọi.
+     */
+    private function moveFieldToPage(LabelOcrField $field, ?LabelOcrPage $fromPage, LabelOcrPage $toPage): void
+    {
+        $meta = is_array($fromPage?->meta) ? $fromPage->meta : [];
+        if ($fromPage !== null && isset($meta['field_bboxes'][$field->field_key])) {
+            unset($meta['field_bboxes'][$field->field_key]);
+            $fromPage->meta = $meta;
+            $fromPage->save();
+        }
+
+        $field->page_no = (int) $toPage->page_no;
     }
 
     private function resolveReocrPageImagePath(
