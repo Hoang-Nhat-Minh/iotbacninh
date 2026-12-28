@@ -885,6 +885,130 @@ class OcrPhase1BModelsTest extends TestCase
         $this->assertArrayNotHasKey('crop_mode', $capturedItems[0]);
     }
 
+    public function test_manual_region_reocr_moves_field_to_the_page_it_was_drawn_on(): void
+    {
+        Storage::fake('ocr');
+        $this->seed(OcrModelSeeder::class);
+        $this->seedB1Template();
+
+        $admin = $this->createUserWithRole('admin', 'Quản trị', '3011');
+        $this->actingAs($admin)->postJson('/labeler/ocr/models/toggle-online', ['allow' => true])->assertOk();
+
+        $llama = LabelOcrModel::where('name', 'LlamaParse (Online)')->firstOrFail();
+        $llama->update(['secret' => 'llx-RegionMovesPage9999', 'enabled' => true]);
+
+        $form = LabelOcrForm::create([
+            'template_id' => 'b1',
+            'template_version' => '1.0',
+            'code' => 'B1-0511',
+            'status' => 'ready',
+            'created_by' => $admin->id,
+        ]);
+
+        // Bảng bị ngắt trang: ô nằm trên trang 5 nhưng lúc quét cả phiếu bị gán nhầm vào trang 4
+        $pages = [];
+        foreach ([4, 5] as $pageNo) {
+            Storage::disk('ocr')->put("aligned/b1_split_p{$pageNo}.png", $this->samplePngBytes());
+            $pages[$pageNo] = LabelOcrPage::create([
+                'form_id' => $form->id,
+                'page_no' => $pageNo,
+                'original_path' => 'uploads/split_table.pdf',
+                'aligned_path' => "aligned/b1_split_p{$pageNo}.png",
+                'status' => 'ready',
+                'meta' => $pageNo === 4 ? [
+                    'is_real_scan' => true,
+                    'bbox_source' => 'scan',
+                    'field_bboxes' => [
+                        'c09.tra_loi' => [0.2, 0.9, 0.4, 0.03],
+                        'c10.tra_loi' => [0.2, 0.8, 0.4, 0.03],
+                    ],
+                ] : ['is_real_scan' => true],
+            ]);
+        }
+
+        $field = LabelOcrField::create([
+            'form_id' => $form->id,
+            'field_key' => 'c09.tra_loi',
+            'page_no' => 4,
+            'value' => 'Nội dung cũ',
+            'ocr_text' => 'Nội dung cũ',
+            'status' => 'pending',
+        ]);
+        $sibling = LabelOcrField::create([
+            'form_id' => $form->id,
+            'field_key' => 'c10.tra_loi',
+            'page_no' => 4,
+            'value' => 'Ô cùng bảng ở trang 4',
+            'ocr_text' => 'Ô cùng bảng ở trang 4',
+            'status' => 'pending',
+        ]);
+
+        $ocrText = '';
+        $capturedFilename = '';
+        Http::fake([
+            '*/v1/ocr' => function (HttpClientRequest $req) use (&$ocrText, &$capturedFilename) {
+                if (preg_match('/name="image"; filename="([^"]+)"/', $req->body(), $m)) {
+                    $capturedFilename = $m[1];
+                }
+
+                return Http::response([
+                    'results' => [[
+                        'field_key' => 'c09.tra_loi',
+                        'text' => $ocrText,
+                        'conf' => null,
+                        'bbox_norm' => [0.21, 0.13, 0.4, 0.03],
+                        'words' => [],
+                        'latency_ms' => 90,
+                    ]],
+                    'usage' => ['calls' => 1, 'images' => 1],
+                ], 200);
+            },
+        ]);
+        $drawOnPage5 = fn () => $this->actingAs($admin)
+            ->postJson("/labeler/ocr/forms/{$form->id}/reocr", [
+                'model_id' => $llama->id,
+                'scope' => 'field',
+                'page_no' => 5,
+                'field_ids' => [$field->id],
+                'variant' => 'aligned',
+                'region' => [340, 310, 660, 70],
+                'image_width' => 1654,
+                'image_height' => 2339,
+            ])
+            ->assertOk();
+
+        // Vùng khoanh không ra chữ -> giữ nguyên cả nội dung lẫn trang của trường
+        $drawOnPage5()->assertJsonPath('empty_region_result', true);
+        $this->assertSame(4, $field->fresh()->page_no);
+        $this->assertSame('Nội dung cũ', $field->fresh()->value);
+
+        // Có chữ -> trường chuyển hẳn sang trang vừa khoanh, khung cũ ở trang 4 được gỡ
+        $ocrText = 'Ck 1,5 - 2cm';
+        $drawOnPage5()->assertJsonPath('updated_count', 1);
+
+        $this->assertSame('b1_split_p5.png', $capturedFilename);
+        $this->assertSame('Ck 1,5 - 2cm', $field->fresh()->value);
+        $this->assertSame(5, $field->fresh()->page_no);
+        $this->assertEquals([0.21, 0.13, 0.4, 0.03], $pages[5]->fresh()->meta['field_bboxes']['c09.tra_loi'] ?? null);
+        $this->assertArrayNotHasKey('c09.tra_loi', $pages[4]->fresh()->meta['field_bboxes']);
+
+        // Ô khác trên trang 4 không bị ảnh hưởng
+        $this->assertSame(4, $sibling->fresh()->page_no);
+        $this->assertEquals([0.2, 0.8, 0.4, 0.03], $pages[4]->fresh()->meta['field_bboxes']['c10.tra_loi'] ?? null);
+
+        $event = LabelOcrFieldEvent::where('field_id', $field->id)->where('action', 'ocr')->latest('id')->firstOrFail();
+        $this->assertSame(4, $event->meta['from_page_no'] ?? null);
+        $this->assertSame(5, $event->meta['page_no'] ?? null);
+
+        // Giao diện đọc /data: trường nằm ở trang 5 kèm đúng khung của trang 5
+        $data = collect($this->actingAs($admin)
+            ->getJson("/labeler/ocr/forms/{$form->id}/data")
+            ->assertOk()
+            ->json('fields'))->firstWhere('id', $field->id);
+        $this->assertSame(5, $data['page_no']);
+        $this->assertEquals([0.21, 0.13, 0.4, 0.03], $data['bbox_norm']);
+    }
+
     public function test_real_scan_uses_scan_detected_bbox_norm_and_never_falls_back_to_template_layout_bbox(): void
     {
         Storage::fake('ocr');
